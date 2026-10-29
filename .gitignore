@@ -1,0 +1,12 @@
+# Added by the release zip: unzip it to run the kit.
+server/
+maps/
+policies/
+tools/
+VERSION
+
+# Made by running the kit.
+examples/learn_macro.json
+examples/sb3_ppo.zip
+replays/
+__pycache__/

@@ -19,10 +19,10 @@ class WorkerRush(bq.Bot):
         print(f"team {self.team} commander, {len(self.workers)} workers")
 
     def on_step(self):
-        # Keep the HQ making workers while there is wood and supply.
+        # Keep the HQ making workers while there is wood.
         hq = self.townhall
-        if hq is not None and hq.is_idle and self.can_train(UnitType.WORKER):
-            self.train(hq, UnitType.WORKER)
+        if hq is not None and hq.is_idle and self.can_train(UnitType.CREW):
+            self.train(hq, UnitType.CREW)
 
         # Hit the enemy HQ once it is in sight; until then walk there fighting what we meet.
         enemy_hq = self.enemy_structures.of_type(bq.BuildingType.TOWN_HALL).closest_to(self.enemy_start_location)

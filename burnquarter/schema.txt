@@ -1,0 +1,163 @@
+# The layout of every message on the game connection (docs/network-messages.md).
+#
+# One line per message: opcode, keyword, fields. A field is name:type. Types:
+#   u    unsigned LEB128 varint          i   zigzag LEB128 varint (may be negative)
+#   f    little-endian float32           b   one byte, 0 or 1
+#   u8   one byte                        s   text: u length in bytes, then UTF-8
+#   q    like s, but its text form is a JSON string without spaces
+#   {A|B x:f|C}   one byte that picks a word (A is 0), then the fields listed after that word
+#   {~a|~b n:u}   the same, but the word is not part of the text form
+#   [..]  u count, then the fields that many times
+#   #[..] the same, and the text form shows the count too
+#   <..>  like [..], but the text form joins one entry's fields with colons
+#   type? may be left out at the end of the text form, and is left out when it is 0
+#
+# The text form (keyword and values separated by spaces) is only for documents, tests and the
+# bot kit. The game client and server never write or read it.
+# Copies: botkit/burnquarter/schema.txt here, tests/fixtures/wire-schema.txt in project-w.
+
+[server]
+# Sent many times a second: opcodes below 0x20, the fields follow the opcode directly.
+1 TICK tick:u
+2 TICK_END tick:u
+# POS: u count, then per unit the zigzag varint ID minus the previous ID, i16 x, i16 z in centimetres.
+3 POS
+4 HP id:u current:f maximum:f
+5 SHIELD id:u amount:f
+6 MANA id:u current:u maximum:u
+7 STATE id:u activity:{IDLE|GUARD|HOLD|GATHER|ATTACK|BUILD|DASH|STUN|CHANNEL|INSIDE} carrying:u focus:u sequence:u carry_type:u
+8 STATS id:u damage:f range:f interval:f speed:f sight:f armor:f
+9 CONTROL id:u flags:u
+10 QUEUE building:u percent:u8 jobs:<id:u unit_type:u owner:u inside:b>
+
+# Everything else: opcodes from 0x20, then u length of the fields, then the fields.
+32 MAP version:u hash:s
+33 WORLD_READY
+34 WELCOME player:u team:u role:{SPECTATOR|COMMANDER|PILOT unit_type:u}
+35 MATCH_START
+36 MATCH_END winner:u reason:{TIME_LIMIT|BOTH_BASES|BASE_DESTROYED} seconds:u
+37 ERR message:s
+38 AWAY player:u away:b
+40 BODY of:{UNIT type:u radius:f|BUILDING type:u width:f depth:f}
+41 SIGHT of:{UNIT|BUILDING} type:u range:f
+42 ABILITY of:{UNIT|BUILDING} type:u slot:u id:s aim:{POINT|SELF|ENEMY|ALLY} range:f cooldown:f moves:b
+43 PILOT_ABILITY of:{UNIT|BUILDING} type:u slot:u id:s aim:{POINT|SELF|ENEMY|ALLY} range:f cooldown:f moves:b
+44 MANA_COST unit_type:u slot:u cost:f
+45 TRAIN_DEF unit_type:u building_type:u wood:i oil:i seconds:f crews:i seconds_per_crew:f wood_per_crew:i
+46 BUILD_DEF building_type:u wood:i oil:i seconds:f
+47 REQUIRES of:{UNIT|BUILDING} type:u building_types:[type:u]
+48 REQUIRES_TIER of:{UNIT|BUILDING} type:u tier:i
+50 GEAR_RULES max_slots:i wave_seconds:f
+51 GEAR_XP_RULE base_slots:i percent_per_slot:i
+52 GEAR_ADD_COST resource:u amount:i
+53 GEAR_OPTION unit_type:u resource:u replace_cost:i add_cost:i
+54 GEAR_UPGRADE_STEP unit_type:u hp:f attack:f
+55 GEAR_UPGRADE unit_type:u from:u tier:i radius:f percent:f cost:[resource:u amount:i]
+56 GEAR_LANE lane:u revision:u unit_types:#[type:u]
+57 GEAR_WAVE tick:u
+60 UNIT type:u id:u owner:u x:f z:f team:u
+61 HIDE id:u
+62 REMOVE id:u
+63 DEATH id:u cause:{NONE|BLADE|SHOT|FIRE|BLAST}
+64 SIEGE_STATE id:u mode:{MOBILE|DEPLOYING|DEPLOYED|PACKING} start:u end:u
+65 HEALING id:u target:u
+66 GOLEM id:u empowered:b
+67 WOLF id:u drain:b aura_end:u devour_attacks:i
+68 MARSHAL id:u march_end:u rally_end:u
+69 RECALL id:u start:u end:u
+70 SKILL caster:u slot:u aim:{~self|~target target:u|~point x:f z:f} empowered:{~|EMPOWERED}
+71 COOLDOWN caster:u slot:u ready_tick:u
+72 SKILL_ACTIVE caster:u slot:u active:b
+73 GEAR_HEAL id:u x:f z:f radius:f
+74 GEAR_ARC id:u from_x:f from_z:f to_x:f to_z:f
+75 RAM_IMPACT id:u x:f z:f team:u
+76 SIGNAL player:u kind:{ATTACK|DANGER|GOING|CRATE} x:f z:f target:u
+80 BUILDING type:u id:u team:u x:f z:f yaw:f
+81 BUILDING_HIDE id:u
+82 BUILDING_VISION id:u visible:b
+83 CONSTRUCTION id:u percent:i owner:u
+84 TRAIN_TIME unit_type:u seconds:f crews:i wood:i
+85 RALLY building:u to:{CLEAR|MOVE x:f z:f|GATHER x:f z:f resource:u}
+86 ARMY_RALLY to:{CLEAR|MOVE x:f z:f|FOLLOW player:u}
+87 TUNNEL_LINK building:u partner:u
+88 PUMP_STAFF building:u wanted:i working:i maximum:i
+89 CREW_TARGET target:i
+90 ESCORT player:u count:i
+91 STOCK resource:u amount:i
+92 TREE id:u amount:i
+93 LOG_ZONE_ROW z:u runs:[x:u count:u]
+94 STORE_ZONE_ROW z:u runs:[x:u count:u]
+95 PILE id:u team:u resource:u x:i z:i side:i amount:i loose:b
+96 PILE_HIT id:u x:f z:f
+97 STORE_FULL resource:u building:u
+98 JOB id:u work:{0|~open kind:u target:u x:f z:f crew:u building:u danger:b amount:i}
+99 NUGGET id:u x:f z:f gold:i xp:i credit:b capturer:u team:u start:u end:u
+100 NUGGET_REMOVE id:u
+101 ETHER id:u kind:u x:f z:f amount:i next_tick:u
+102 ETHER_REMOVE id:u
+103 TRIBUTE id:u state:{WAITING|ACTIVE} x:f z:f next_tick:u capturer:u team:u start:u end:u captures_1:u captures_2:u
+104 ITEM_CRATE id:u player:u item:u carrier:u x:f z:f
+105 ITEM_CRATE_REMOVE id:u
+106 ITEM_CATALOG items:#[id:u key:q name:q description:q cost:i tier:i from:u effects:#[stat:{attack|maxHp|moveSpeed|attackSpeed|damageReduction} value:f]]
+107 PILOT_ITEMS gold:i shop:b forge:b item_1:u waiting_1:b item_2:u waiting_2:b item_3:u waiting_3:b item_4:u waiting_4:b tier:i
+108 PILOT_SKILLS unit_type:u level:i points:i ultimate:b rank_1:i rank_2:i rank_3:i rank_4:i passive:i
+109 EXP level:i xp:i needed:i
+110 RESPAWN tick:u
+111 TEAM_RESPAWN player:u tick:u
+112 TEAM_LEVEL team:u level:i
+113 TEAM_EXP team:u level:i xp:i needed:i total_centis:i
+114 TEAM_TIER team:u tier:i hall:u target:i remaining:u total:u next_wood:i next_oil:i next_seconds:u
+115 ARMY_UPGRADE team:u attack:i hp:i step_percent:i maximum:i attack_forge:u attack_target:i attack_remaining:u attack_total:u attack_wood:i attack_oil:i attack_seconds:u hp_forge:u hp_target:i hp_remaining:u hp_total:u hp_wood:i hp_oil:i hp_seconds:u
+116 RAMMER_PLATE team:u unlocked:b building:u remaining:u total:u wood:i oil:i seconds:u hp:f armor:f
+117 ITEM_RESEARCH team:u unlocked:b building:u remaining:u total:u wood:i oil:i seconds:u percent:i
+
+[client]
+# One command per packet: the opcode, then the fields.
+1 MAP_READY hash:s seat:{COMMANDER|PILOT unit_type:u|TICKET ticket:s}
+2 LOADED
+3 PING
+4 LEAVE
+5 STEP ticks:u
+10 MOVE x:f z:f units:[id:u]
+11 ATTACK_MOVE x:f z:f units:[id:u]
+12 ATTACK target:u units:[id:u]
+13 STOP units:[id:u]
+14 HOLD units:[id:u]
+15 SIEGE deploy:b units:[id:u]
+16 TUNNEL tunnel:u units:[id:u]
+17 GATHER target:u units:[id:u]
+18 RETURN dropoff:u units:[id:u]
+19 FOLLOW pilot:u units:[id:u]
+20 ESCORT_RELEASE
+21 GATHER_IDLE
+30 BUILD building_type:u x:f z:f crew:u?
+31 CONSTRUCT building:u crew:u
+32 CANCEL_BUILD building:u
+33 TUNNEL_EXIT tunnel:u x:f z:f
+34 TRAIN building:u unit_type:u
+35 CANCEL_TRAIN building:u job:u
+36 RALLY building:u to:{CLEAR|MOVE x:f z:f|GATHER resource:u}
+37 ARMY_RALLY to:{CLEAR|MOVE x:f z:f|FOLLOW player:u}
+38 CREW_TARGET target:u
+39 PUMP_CREWS building:u count:u
+40 JOB_CANCEL job:u
+41 LOG_ZONE add:b x0:i z0:i x1:i z1:i
+42 STORE_ZONE add:b x0:i z0:i x1:i z1:i
+50 UPGRADE_TOWNHALL building:u
+51 UPGRADE_ARMY building:u kind:{ATTACK|HP}
+52 RESEARCH_RAMMER_PLATE building:u
+53 RESEARCH_ITEM_DISCOUNT building:u
+54 GEAR_SET lane:u revision:u slot:u unit_type:u
+55 GEAR_ADD lane:u revision:u unit_type:u
+56 GEAR_MOVE lane:u revision:u from:u to:u
+60 SKILL slot:u aim:{~self|~target target:u|~point x:f z:f}
+61 CAST caster:u slot:u aim:{~self|~target target:u|~point x:f z:f}
+62 UPGRADE_SKILL slot:u
+63 RECALL pilot:u
+64 BUY_ITEM item:u
+65 SELL_ITEM slot:u
+66 DELIVER_ITEM crate:u crews:[id:u]
+67 PICKUP_CRATE pilot:u crate:u
+68 TRIBUTE pilot:u event:u
+69 NUGGET pilot:u nugget:u
+70 SIGNAL kind:{ATTACK|DANGER|GOING|CRATE} x:f z:f target:u?

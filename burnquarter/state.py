@@ -1,4 +1,4 @@
-"""Folds the server's line messages into the current game state, like python-sc2.
+"""Folds the server's messages (as lines, wire.py) into the current game state, like python-sc2.
 
 The server sends a commander exactly what a human commander's client gets: only what
 the team sees, plus public definitions. Nothing here adds information. Message
@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from .constants import (ARMY_TYPES, DROPOFF_TYPES, GATHER, IDLE, GUARD, HERO_TYPES, MINION_TYPES,
+from .constants import (ARMY_TYPES, DROPOFF_TYPES, GATHER, IDLE, GUARD, PILOT_TYPES, GEAR_TYPES,
                         BuildingType, Resource, UnitType)
 from .gamemap import GameMap
 
@@ -18,33 +18,41 @@ def _num(text: str) -> float:
     return float(text)
 
 
+def _train_job(token: str) -> "TrainJob":
+    """id:type:owner:inside — inside is 1 once the worker has walked into the building."""
+    parts = token.split(":")
+    return TrainJob(int(parts[0]), int(parts[1]), int(parts[2]), len(parts) < 4 or parts[3] == "1")
+
+
 @dataclass
 class Unit:
     id: int
     type: int
-    owner: int  # Player ID; 0 for minions, siege rams and jungle monsters.
+    owner: int  # Player ID; 0 for gears, siege rams and jungle monsters.
     team: int   # 1 or 2; 0 for neutral jungle monsters.
     x: float
     z: float
     hp: float = 0
     max_hp: float = 0
-    activity: str = IDLE  # IDLE (standing or walking), GUARD, HOLD, GATHER, ATTACK, BUILD, DASH, STUN, CHANNEL
+    activity: str = IDLE  # IDLE (standing or walking), GUARD, HOLD, GATHER, ATTACK, BUILD, DASH, STUN, CHANNEL, INSIDE
     carrying: int = 0
     carry_type: int = Resource.WOOD
-    focus: int = 0        # Target of the activity: unit, building, tree or derrick ID.
+    focus: int = 0        # Target of the activity: unit, building, tree, derrick or ether source ID.
     damage: float = 0
     range: float = 0
     attack_interval: float = 0
     speed: float = 0
     sight: float = 0
+    armor: float = 0      # Taken off every hit (a hit always does at least 1).
     shield: float = 0
     mana: float = 0
     max_mana: float = 0
     control: int = 0      # CONTROL bit flags (stun, root, silence...).
-    siege_mode: str = ""  # Steam artillery: MOBILE, DEPLOYING, DEPLOYED, PACKING.
-    healing: int = 0      # Medic/refueler: unit it is healing, 0 when resting.
+    siege_mode: str = ""  # Heavies: MOBILE, DEPLOYING, DEPLOYED (site mode: stands still, hits harder), PACKING.
+    healing: int = 0      # ASH: unit it is repairing, 0 when resting.
     seen_tick: int = 0    # Tick it came into view.
     moved_tick: int = -1  # Last tick a POS arrived (units send POS only while they move).
+    activity_tick: int = -1  # Last tick the activity changed.
 
     @property
     def position(self) -> tuple:
@@ -55,20 +63,23 @@ class Unit:
         return math.hypot(self.x - x, self.z - z)
 
     @property
-    def is_worker(self) -> bool:
-        return self.type == UnitType.WORKER
+    def is_crew(self) -> bool:
+        return self.type == UnitType.CREW
 
     @property
     def is_army(self) -> bool:
         return self.type in ARMY_TYPES
 
     @property
-    def is_minion(self) -> bool:
-        return self.type in MINION_TYPES
+    def is_gear(self) -> bool:
+        return self.type in GEAR_TYPES
 
     @property
-    def is_hero(self) -> bool:
-        return self.type in HERO_TYPES
+    def is_pilot(self) -> bool:
+        return self.type in PILOT_TYPES
+
+    # Names before the 2026-12-21 rename.
+    is_worker, is_minion, is_hero = is_crew, is_gear, is_pilot
 
     @property
     def health_ratio(self) -> float:
@@ -80,6 +91,7 @@ class TrainJob:
     id: int
     unit_type: int
     owner: int
+    inside: bool = True  # False while the worker who becomes this unit is still walking in
 
 
 @dataclass
@@ -120,17 +132,80 @@ class Building:
 
 
 @dataclass
+class Job:
+    """One job on our team's work board (JOB): a building to build, a load to haul to a build site or
+    production building, or a loose pile to carry back to storage."""
+    id: int
+    kind: int          # 1 build, 4 haul, 5 pickup
+    target: int        # building type (build), resource type (haul, pickup)
+    x: float           # build: building centre;
+    z: float           # haul/pickup: the pile, or the carrying worker once picked up
+    worker: int        # 0: no worker yet
+    building: int      # build: the placed building, 0 before it stands; haul: the production building (0: a build site)
+    danger: bool = False  # its worker was just hit by an enemy (it keeps working)
+    extra: int = 0     # build: materials still to arrive; haul/pickup: the load
+
+    BUILD = 1
+    HAUL = 4
+    PICKUP = 5
+
+
+@dataclass
+class Pile:
+    """One resource pile of our team (PILE): wood or oil lying on the ground. Workers drop their loads on
+    the nearest 2x2 storage block with room; with no room they spill beside the nearest HQ
+    (loose). Build and production costs are hauled from them (Job.HAUL); other costs come straight out."""
+    id: int
+    type: int      # 0 wood, 2 oil
+    cx: int        # the pile covers side x side cells from (cx, cz); no building there
+    cz: int
+    side: int
+    amount: int
+    loose: bool    # outside a storage zone (spilled, or its zone was erased)
+    team: int = 0  # owner team; enemy piles in sight are in state.enemy_piles (attackable with ATTACK)
+
+
+@dataclass
+class EtherSource:
+    """An ether vent or a canister a dead worker dropped (ETHER). Both teams see all of them and
+    either team's workers can take the gas with GATHER and carry it to their own HQ."""
+    id: int
+    kind: int       # 0 vent (never goes away), 1 dropped canister
+    x: float
+    z: float
+    amount: int     # Gas there now.
+    next_tick: int  # Tick of the announced next eruption here, 0 for none.
+
+    VENT = 0
+    CANISTER = 1
+
+    @property
+    def position(self) -> tuple:
+        return (self.x, self.z)
+
+
+@dataclass
 class ItemCrate:
     id: int
-    player: int   # The hero player it is for.
+    player: int   # The pilot player it is for.
     item: int
-    carrier: int  # Worker or hero carrying it; 0 while it waits at base.
+    carrier: int  # Worker or pilot carrying it; 0 while it waits at base.
     x: float
     z: float
 
     @property
     def position(self) -> tuple:
         return (self.x, self.z)
+
+
+def _zone_row(cells: set, a) -> set:
+    """One *_ZONE_ROW z [x count …]: replaces row z of the zone with the listed runs."""
+    z = int(a[0])
+    cells = {c for c in cells if c[1] != z}
+    for i in range(1, len(a) - 1, 2):
+        x, n = int(a[i]), int(a[i + 1])
+        cells.update((x + dx, z) for dx in range(n))
+    return cells
 
 
 def _xz(thing) -> tuple:
@@ -203,11 +278,24 @@ class GameState:
         self.trees: dict[int, int] = {tid: game_map.tree_amount for tid in game_map.starting_trees()}
         self.tree_cells = game_map.starting_trees()
         self.stock: dict[int, int] = {}
-        self.supply_used = 0
-        self.supply_cap = 0
         # Definitions sent on connect.
-        self.train_defs: dict[int, dict] = {}     # unit type -> {building, wood, oil, supply, seconds}
-        self.build_defs: dict[int, dict] = {}     # building type -> {wood, oil, seconds, supply}
+        self.train_defs: dict[int, dict] = {}     # unit type -> {building, wood, oil, seconds, workers, from_worker, per_head, wood_per_crew}
+        self.train_times: dict[int, dict] = {}    # unit type -> {seconds, wood, workers} if started now (TRAIN_TIME: crews cost more the more we have)
+        self.build_defs: dict[int, dict] = {}     # building type -> {wood, oil, seconds}
+        self.logging_zone: set[tuple] = set()     # (cx, cz) cells of our team's logging zone
+        self.storage_zone: set[tuple] = set()     # (cx, cz) cells of our team's storage zone (piles go here)
+        self.piles: dict[int, Pile] = {}          # our team's resource piles: id -> Pile (PILE)
+        self.enemy_piles: dict[int, Pile] = {}    # enemy piles in sight right now: id -> Pile (PILE); attack them with ATTACK
+        self.pile_hits: dict[int, tuple] = {}     # our pile id -> (x, z) of the last PILE_HIT (an enemy is hitting it)
+        self.store_full: dict[int, int] = {}      # resource type -> building id of the last STORE_FULL
+        self.jobs: dict[int, Job] = {}            # our team's work board: job id -> Job (JOB)
+        self.army_rally: tuple[float, float] | None = None  # our shared army rally point (ARMY_RALLY MOVE)
+        self.army_rally_pilot = 0                 # or the pilot player new army units escort (ARMY_RALLY FOLLOW), 0 for none
+        self.crew_target = 0                      # the HQ keeps making crews up to this many, 0 is off (CREW_TARGET)
+        self.escorts: dict[int, int] = {}         # our pilot player -> army units escorting that pilot (ESCORT)
+        self.ether: dict[int, EtherSource] = {}   # ether vents and dropped canisters (ETHER)
+        self.pump_staff: dict[int, tuple[int, int]] = {}  # our derricks/coal drills: id -> (wanted, working) (PUMP_STAFF)
+        self.pump_staff_max = 0                   # the most workers PUMP_CREWS accepts for one pump
         self.unit_requires: dict[int, list] = {}  # unit type -> building types it needs
         self.building_requires: dict[int, list] = {}
         self.building_tiers: dict[int, int] = {}  # building type -> HQ tier needed
@@ -218,15 +306,16 @@ class GameState:
         # Team technology (both teams' are public).
         self.team_tier: dict[int, dict] = {}
         self.army_upgrades: dict[int, dict] = {}
-        self.knight_research: dict[int, dict] = {}
+        self.item_research: dict[int, dict] = {}
+        self.rammer_plate: dict[int, dict] = {}
         self.team_level: dict[int, int] = {}
-        # Minion lanes of this commander's team.
-        self.minion_lanes: dict[int, dict] = {}   # lane -> {revision, types}
-        self.minion_wave_tick = 0
-        self.minion_rules: dict = {}
-        self.minion_add_cost: tuple | None = None  # (resource, amount)
-        self.minion_options: dict[int, dict] = {}
-        self.minion_upgrades: dict[int, dict] = {}
+        # Gear waves of this commander's team, one list of slots per lane.
+        self.gear_lanes: dict[int, dict] = {}   # lane -> {revision, types}
+        self.gear_wave_tick = 0
+        self.gear_rules: dict = {}
+        self.gear_add_cost: tuple | None = None  # (resource, amount)
+        self.gear_options: dict[int, dict] = {}
+        self.gear_upgrades: dict[int, dict] = {}
         self.item_crates: dict[int, ItemCrate] = {}
         self.away: dict[int, bool] = {}           # Teammate seats the AI plays right now.
         # Things that happened since the bot's last step; cleared by the runner.
@@ -242,8 +331,8 @@ class GameState:
     def oil(self) -> int:
         return self.stock.get(Resource.OIL, 0)
 
-    def magic_stones(self) -> int:
-        return self.stock.get(Resource.MAGIC_STONE, 0)
+    def ether_stock(self) -> int:
+        return self.stock.get(Resource.ETHER, 0)
 
     def tier(self, team: int | None = None) -> int:
         return self.team_tier.get(team or self.team, {}).get("tier", 1)
@@ -253,6 +342,15 @@ class GameState:
 
     def is_dropoff(self, building: Building) -> bool:
         return building.type in DROPOFF_TYPES and building.is_ready
+
+    # Field names before the 2026-12-21 message rename (read-only).
+    knight_plate = property(lambda self: self.rammer_plate)
+    minion_lanes = property(lambda self: self.gear_lanes)
+    minion_wave_tick = property(lambda self: self.gear_wave_tick)
+    minion_rules = property(lambda self: self.gear_rules)
+    minion_add_cost = property(lambda self: self.gear_add_cost)
+    minion_options = property(lambda self: self.gear_options)
+    minion_upgrades = property(lambda self: self.gear_upgrades)
 
     # ── messages ──
     def handle(self, line: str) -> str:
@@ -310,10 +408,12 @@ class GameState:
         target = self.units.get(uid) or self.buildings.get(uid)
         if target is None:
             return
-        target.activity, target.focus = a[1], int(a[3])
         if isinstance(target, Unit):
+            if target.activity != a[1]:
+                target.activity_tick = self.tick
             target.carrying = int(a[2])
             target.carry_type = int(a[5]) if len(a) > 5 else Resource.WOOD
+        target.activity, target.focus = a[1], int(a[3])
 
     def on_HP(self, a, line):
         uid = int(a[0])
@@ -325,6 +425,7 @@ class GameState:
         u = self.units.get(int(a[0]))
         if u:
             u.damage, u.range, u.attack_interval, u.speed, u.sight = (_num(v) for v in a[1:6])
+            u.armor = _num(a[6]) if len(a) > 6 else 0.0
 
     def on_SHIELD(self, a, line):
         u = self.units.get(int(a[0]))
@@ -395,7 +496,7 @@ class GameState:
         b = self.buildings.get(int(a[0]))
         if b:
             b.queue_progress = int(a[1])
-            b.queue = [TrainJob(*(int(v) for v in job.split(":"))) for job in a[2:]]
+            b.queue = [_train_job(job) for job in a[2:]]
 
     def on_RALLY(self, a, line):
         b = self.buildings.get(int(a[0]))
@@ -415,15 +516,69 @@ class GameState:
     def on_STOCK(self, a, line):
         self.stock[int(a[0])] = int(a[1])
 
-    def on_SUPPLY(self, a, line):
-        self.supply_used, self.supply_cap = int(a[0]), int(a[1])
-
     def on_TRAIN_DEF(self, a, line):
+        workers = int(a[5])  # How many workers walk in to become the unit; 0 for HQ workers.
         self.train_defs[int(a[0])] = {"building": int(a[1]), "wood": int(a[2]), "oil": int(a[3]),
-                                      "supply": int(a[4]), "seconds": _num(a[5])}
+                                      "seconds": _num(a[4]), "workers": workers, "from_worker": workers > 0,
+                                      "per_head": _num(a[6]) if len(a) > 6 else 0.0,
+                                      "wood_per_crew": int(a[7]) if len(a) > 7 else 0}
+
+    def on_TRAIN_TIME(self, a, line):
+        self.train_times[int(a[0])] = {"seconds": _num(a[1]), "workers": int(a[2]), "wood": int(a[3])}
 
     def on_BUILD_DEF(self, a, line):
-        self.build_defs[int(a[0])] = {"wood": int(a[1]), "oil": int(a[2]), "seconds": _num(a[3]), "supply": int(a[4])}
+        self.build_defs[int(a[0])] = {"wood": int(a[1]), "oil": int(a[2]), "seconds": _num(a[3])}
+
+    def on_LOG_ZONE_ROW(self, a, line):
+        self.logging_zone = _zone_row(self.logging_zone, a)
+
+    def on_STORE_ZONE_ROW(self, a, line):
+        self.storage_zone = _zone_row(self.storage_zone, a)
+
+    def on_PILE(self, a, line):
+        pid, team, amount = int(a[0]), int(a[1]), int(a[6])
+        table = self.piles if team == self.team else self.enemy_piles
+        if amount <= 0:
+            table.pop(pid, None)  # gone, or an enemy pile out of sight
+            self.pile_hits.pop(pid, None)
+            return
+        table[pid] = Pile(pid, int(a[2]), int(a[3]), int(a[4]), int(a[5]), amount, a[7] == "1", team)
+
+    def on_PILE_HIT(self, a, line):
+        self.pile_hits[int(a[0])] = (_num(a[1]), _num(a[2]))
+
+    def on_STORE_FULL(self, a, line):
+        self.store_full[int(a[0])] = int(a[1])
+
+    def on_JOB(self, a, line):
+        jid, kind = int(a[0]), int(a[1])
+        if kind == 0:
+            self.jobs.pop(jid, None)
+            return
+        self.jobs[jid] = Job(jid, kind, int(a[2]), _num(a[3]), _num(a[4]), int(a[5]), int(a[6]),
+                             len(a) > 7 and a[7] == "1", int(a[8]) if len(a) > 8 else 0)
+
+    def on_ARMY_RALLY(self, a, line):
+        self.army_rally = (_num(a[1]), _num(a[2])) if a[0] == "MOVE" else None
+        self.army_rally_pilot = int(a[1]) if a[0] == "FOLLOW" else 0
+
+    def on_CREW_TARGET(self, a, line):
+        self.crew_target = int(a[0])
+
+    def on_ESCORT(self, a, line):
+        self.escorts[int(a[0])] = int(a[1])
+
+    def on_PUMP_STAFF(self, a, line):
+        self.pump_staff[int(a[0])] = (int(a[1]), int(a[2]))
+        if len(a) > 3:
+            self.pump_staff_max = int(a[3])
+
+    def on_ETHER(self, a, line):
+        source = EtherSource(int(a[0]), int(a[1]), _num(a[2]), _num(a[3]), int(a[4]), int(a[5]))
+        self.ether[source.id] = source
+
+    def on_ETHER_REMOVE(self, a, line):
+        self.ether.pop(int(a[0]), None)
 
     def on_REQUIRES(self, a, line):
         table = self.unit_requires if a[0] == "UNIT" else self.building_requires
@@ -456,32 +611,37 @@ class GameState:
                           "next_wood": r[4], "next_oil": r[5], "next_seconds": r[6]}
         self.army_upgrades[v[0]] = info
 
-    def on_KNIGHT_RESEARCH(self, a, line):
-        self.knight_research[int(a[0])] = {"unlocked": a[1] == "1", "lab": int(a[2]), "remaining": int(a[3]),
-                                           "total": int(a[4]), "wood": int(a[5]), "oil": int(a[6]),
-                                           "seconds": int(a[7])}
+    def on_ITEM_RESEARCH(self, a, line):
+        self.item_research[int(a[0])] = {"unlocked": a[1] == "1", "lab": int(a[2]), "remaining": int(a[3]),
+                                         "total": int(a[4]), "wood": int(a[5]), "oil": int(a[6]),
+                                         "seconds": int(a[7]), "percent": int(a[8])}
+
+    def on_RAMMER_PLATE(self, a, line):
+        self.rammer_plate[int(a[0])] = {"unlocked": a[1] == "1", "forge": int(a[2]), "remaining": int(a[3]),
+                                        "total": int(a[4]), "wood": int(a[5]), "oil": int(a[6]),
+                                        "seconds": int(a[7]), "hp": float(a[8]), "armor": float(a[9])}
 
     def on_TEAM_LEVEL(self, a, line):
         self.team_level[int(a[0])] = int(a[1])
 
-    def on_MINION_LANE(self, a, line):
-        self.minion_lanes[int(a[0])] = {"revision": int(a[1]), "types": [int(v) for v in a[3:3 + int(a[2])]]}
+    def on_GEAR_LANE(self, a, line):
+        self.gear_lanes[int(a[0])] = {"revision": int(a[1]), "types": [int(v) for v in a[3:3 + int(a[2])]]}
 
-    def on_MINION_WAVE(self, a, line):
-        self.minion_wave_tick = int(a[0])
+    def on_GEAR_WAVE(self, a, line):
+        self.gear_wave_tick = int(a[0])
 
-    def on_MINION_RULES(self, a, line):
-        self.minion_rules = {"max_slots": int(a[0]), "wave_seconds": _num(a[1])}
+    def on_GEAR_RULES(self, a, line):
+        self.gear_rules = {"max_slots": int(a[0]), "wave_seconds": _num(a[1])}
 
-    def on_MINION_ADD_COST(self, a, line):
-        self.minion_add_cost = (int(a[0]), int(a[1]))
+    def on_GEAR_ADD_COST(self, a, line):
+        self.gear_add_cost = (int(a[0]), int(a[1]))
 
-    def on_MINION_OPTION(self, a, line):
-        self.minion_options[int(a[0])] = {"resource": int(a[1])}
+    def on_GEAR_OPTION(self, a, line):
+        self.gear_options[int(a[0])] = {"resource": int(a[1])}
 
-    def on_MINION_UPGRADE(self, a, line):
+    def on_GEAR_UPGRADE(self, a, line):
         cost = {int(a[i]): int(a[i + 1]) for i in range(5, len(a) - 1, 2)}
-        self.minion_upgrades[int(a[0])] = {"from": int(a[1]), "tier": int(a[2]), "cost": cost}
+        self.gear_upgrades[int(a[0])] = {"from": int(a[1]), "tier": int(a[2]), "cost": cost}
 
     def on_ITEM_CRATE(self, a, line):
         crate = ItemCrate(int(a[0]), int(a[1]), int(a[2]), int(a[3]), _num(a[4]), _num(a[5]))

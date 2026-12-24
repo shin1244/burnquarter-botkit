@@ -1,208 +1,257 @@
-# The 23 commander commands
+# Commander commands
 
-A bot sends exactly the commands a human commander's client sends. One command per line, words separated by spaces, ending in a newline (`\n`). The server checks them **exactly** as it checks a human's. A bot gets no extra information or advantage.
+A bot sends exactly the commands a human commander's client sends. The server checks them **exactly** as it checks a human's; a bot gets no extra information or advantage. This document writes a command as a line of text, which the library turns into a [binary packet](messages.md#packets).
 
-- **IDs**: units, buildings and trees are named by the IDs the server sent (`UNIT`, `BUILDING`, tree IDs). Units, buildings and resources share one ID space.
-- **Coordinates**: world coordinates `x z` in meters (decimals allowed). One map cell is 1 m. `NaN` and `Inf` are refused.
-- **Unit lists**: at most 64 per line. The library splits longer lists.
-- **Your units only**: units of other players (heroes on your team included), dead units, and units that cannot do the command are skipped silently.
-- **Refusals**: a malformed command or one whose conditions fail gets `ERR <reason>` back. A refused command changes no resources or state. In the library it shows up in `self.errors` on the next step. Reasons are Korean text from the server (translated below) and may change, so do not write code that depends on the wording.
-- **Costs, times, sizes**: numbers change between versions, so they are not written here. Read `TRAIN_DEF`, `BUILD_DEF`, `BODY`, `TEAM_TIER`, `ARMY_UPGRADE`, `KNIGHT_RESEARCH` and `MINION_*`, which arrive when you connect ([messages.md](messages.md)).
-- **Timing**: commands apply in the order received, before the next tick is computed. On the lockstep practice server, commands sent before `STEP` apply from the next tick.
+- **IDs**: units, buildings, trees and ether are named by the IDs the server sent. They share one ID space.
+- **Coordinates**: world coordinates `x z` in meters (decimals allowed). One map cell is 1 m.
+- **Unit lists**: at most 64 per command. The library splits longer lists.
+- **Your units only**: units of other players (pilots on your team included), dead units, and units that cannot do the command are skipped silently.
+- **Refusals**: a command whose conditions fail gets `ERR <reason>` back and changes nothing. In the library it shows up in `self.errors` on the next step. Reasons are Korean text from the server (translated below) and may change, so do not write code that depends on the wording.
+- **Costs, times, sizes**: they change between versions, so they are not written here. Read the definitions that arrive when you connect (`TRAIN_DEF`, `BUILD_DEF`, `BODY` …, [messages.md](messages.md#definitions)).
+- **Timing**: commands apply in the order received, before the next tick is computed.
 
-| # | Command | Library | Summary |
-|---|---|---|---|
-| 1 | `MOVE x z id...` | `move(units, x, z)` | Move |
-| 2 | `ATTACK targetID id...` | `attack(units, target)` | Attack a target |
-| 3 | `ATTACK_MOVE x z id...` | `attack_move(units, x, z)` | Attack-move |
-| 4 | `STOP id...` | `stop(units)` | Stop (guard) |
-| 5 | `HOLD id...` | `hold(units)` | Hold position |
-| 6 | `SIEGE 1\|0 id...` | `siege(units, deploy)` | Deploy / pack up steam artillery |
-| 7 | `TUNNEL tunnelID id...` | `tunnel(tunnel, units)` | Go through a tunnel |
-| 8 | `GATHER resourceID id...` | `gather(resource, workers)` | Gather |
-| 9 | `RETURN dropoffID id...` | `return_cargo(dropoff, workers)` | Return cargo |
-| 10 | `BUILD buildingType x z workerID` | `build(type, x, z, worker)` | Build |
-| 11 | `CONSTRUCT buildingID workerID` | `construct(building, worker)` | Resume construction |
-| 12 | `CANCEL_BUILD buildingID` | `cancel_build(building)` | Cancel construction |
-| 13 | `TUNNEL_EXIT tunnelID x z` | `tunnel_exit(tunnel, x, z)` | Open a tunnel exit |
-| 14 | `TRAIN buildingID unitType` | `train(building, type)` | Train |
-| 15 | `CANCEL_TRAIN buildingID jobID` | `cancel_train(building, job)` | Cancel training |
-| 16 | `RALLY buildingID MOVE x z` / `GATHER resourceID` / `CLEAR` | `rally(building, x, z)` / `rally(building, resource=...)` / `rally(building)` | Rally point |
-| 17 | `UPGRADE_TOWNHALL hqID` | `upgrade_townhall(hq)` | Raise the HQ tier |
-| 18 | `UPGRADE_ARMY forgeID ATTACK\|HP` | `upgrade_army(forge, kind)` | Attack / health research |
-| 19 | `RESEARCH_KNIGHT_CHARGE labID` | `research_knight_charge(lab)` | Wire charge research |
-| 20 | `MINION_SET lane revision slot type` | `minion_set(lane, slot, type)` | Tier-2 minion upgrade |
-| 21 | `MINION_ADD lane revision type` | `minion_add(lane, type)` | Add a minion slot |
-| 22 | `MINION_MOVE lane revision from to` | `minion_move(lane, from, to)` | Reorder minions |
-| 23 | `DELIVER_ITEM crateID workerID...` | `deliver_item(crate, workers)` | Deliver a hero's item |
+| Command | Library | Summary |
+|---|---|---|
+| [`MOVE x z id...`](#move) | `move(units, x, z)` | Move |
+| [`ATTACK_MOVE x z id...`](#attack_move) | `attack_move(units, x, z)` | Move, fighting what you meet |
+| [`ATTACK targetID id...`](#attack) | `attack(units, target)` | Attack one target |
+| [`STOP id...`](#stop) | `stop(units)` | Stop and guard |
+| [`HOLD id...`](#hold) | `hold(units)` | Hold position |
+| [`SIEGE 1\|0 id...`](#siege) | `siege(units, deploy)` | Heavies into or out of site mode |
+| [`FOLLOW pilotUnitID id...`](#follow) | `follow(pilot, units)` | Army units escort a pilot |
+| [`TUNNEL tunnelID id...`](#tunnel) | `tunnel(tunnel, units)` | Go through a tunnel |
+| [`GATHER resourceID id...`](#gather) | `gather(resource, workers)` | Gather wood, oil, coal or ether |
+| [`RETURN hqID id...`](#return) | `return_cargo(dropoff, workers)` | Drop cargo now |
+| [`GATHER_IDLE`](#gather_idle) | `gather_idle()` | Every idle worker to the trees |
+| [`LOG_ZONE 1\|0 x0 z0 x1 z1`](#log_zone) | `set_logging_zone(x0, z0, x1, z1, add)` | Paint the gathering zone |
+| [`STORE_ZONE 1\|0 x0 z0 x1 z1`](#store_zone) | `set_storage_zone(x0, z0, x1, z1, add)` | Paint the storage zone |
+| [`PUMP_CREWS buildingID count`](#pump_crews) | `pump_crews(building, count)` | Workers at a derrick or coal drill |
+| [`BUILD buildingType x z [workerID]`](#build) | `build(type, x, z, worker)` | Build |
+| [`CONSTRUCT buildingID workerID`](#construct) | `construct(building, worker)` | Resume construction |
+| [`CANCEL_BUILD buildingID`](#cancel_build) | `cancel_build(building)` | Cancel construction |
+| [`JOB_CANCEL jobID`](#job_cancel) | `cancel_job(job)` | Cancel a build job on the work board |
+| [`TUNNEL_EXIT tunnelID x z`](#tunnel_exit) | `tunnel_exit(tunnel, x, z)` | Open a tunnel exit |
+| [`TRAIN buildingID unitType`](#train) | `train(building, type)` | Train |
+| [`CANCEL_TRAIN buildingID jobID`](#cancel_train) | `cancel_train(building, job)` | Cancel training |
+| [`CREW_TARGET count`](#crew_target) | `set_crew_target(count)` | How many workers the HQ keeps |
+| [`RALLY buildingID …`](#rally) | `rally(building, x, z)` / `rally(building, resource=…)` / `rally(building)` | A building's rally point |
+| [`ARMY_RALLY …`](#army_rally) | `army_rally(x, z)` / `army_rally(pilot=…)` / `army_rally()` | The army's shared rally point |
+| [`UPGRADE_TOWNHALL hqID`](#upgrade_townhall) | `upgrade_townhall(hq)` | Raise the HQ tier |
+| [`UPGRADE_ARMY buildingID ATTACK\|HP`](#upgrade_army) | `upgrade_army(forge, kind)` | Attack or health research |
+| [`RESEARCH_RAMMER_PLATE buildingID`](#research_rammer_plate) | `research_rammer_plate(forge)` | Rammer plating research |
+| [`RESEARCH_ITEM_DISCOUNT buildingID`](#research_item_discount) | `research_item_discount(lab)` | Cheaper pilot items |
+| [`GEAR_ADD lane revision type`](#gear_add) | `gear_add(lane, type)` | Buy a gear slot with ether |
+| [`GEAR_SET lane revision slot type`](#gear_set) | `gear_set(lane, slot, type)` | Upgrade a gear slot to tier 2 |
+| [`GEAR_MOVE lane revision from to`](#gear_move) | `gear_move(lane, from, to)` | Reorder gears |
+| [`DELIVER_ITEM crateID workerID...`](#deliver_item) | `deliver_item(crate, workers)` | Deliver a pilot's item |
+| [`SIGNAL kind x z [targetID]`](#signal) | `signal(kind, x, z, target)` | Ping your team |
 
-Hero-only commands (`SKILL`, `CAST`, `UPGRADE_SKILL`, `BUY_ITEM`, `SELL_ITEM`, `PICKUP_CRATE`, `TRIBUTE`, `NUGGET`, `RECALL`) are not used in season 1. The connection commands (`MAP_READY`, `LOADED`, `LEAVE`, `PING`) and the practice server's `STEP` are in [practice-server.md](practice-server.md).
-
-Type numbers are in [constants.py](../../burnquarter/constants.py) and [the type numbers in messages.md](messages.md#type-numbers).
-
----
+Pilot-only commands (`SKILL`, `CAST`, `UPGRADE_SKILL`, `BUY_ITEM`, `SELL_ITEM`, `PICKUP_CRATE`, `TRIBUTE`, `NUGGET`, `RECALL`, `ESCORT_RELEASE`) are not for commanders. The connection commands and the practice server's `STEP` are in [practice-server.md](practice-server.md), type numbers in [messages.md](messages.md#type-numbers).
 
 ## Unit control
 
-### 1. MOVE x z id...
+### MOVE
 
-Walk to the point, ignoring enemies. Several units share formation spots around the point that do not overlap, keeping their current arrangement (units in front take front spots). A blocked point snaps to the closest free cell. On arrival the units **guard** (`GUARD`) the spot: they chase enemies that come close, fight, and come back.
+Walk to the point, ignoring enemies. Several units take formation spots around it that do not overlap. A blocked point snaps to the closest free cell. On arrival the units **guard** (`GUARD`) the spot: they chase enemies that come close, fight, and come back.
 
-- Who: your units that can move. Deployed steam artillery does not move (send `SIEGE 0` first).
+- A heavy in site mode does not move (send `SIEGE 0` first).
 - A worker stops building or gathering (it keeps what it carries).
 
-### 2. ATTACK targetID id...
+### ATTACK_MOVE
 
-Chase and attack one target: an enemy unit or building, or a neutral jungle monster.
+Walk to the point, fighting enemies met on the way. Buildings are hit only when there is no enemy unit to hit. Formation rules are as for `MOVE`.
 
-- **Only targets your team sees right now.** A target in fog is refused even if you know its ID.
-- Units that cannot attack (no attack damage) are skipped.
-- Deployed steam artillery only takes targets in range and does not chase.
+### ATTACK
+
+Chase and attack one target: an enemy unit, building or resource pile (`state.enemy_piles`), or a neutral jungle monster.
+
+- **Only targets your team sees right now.**
+- A heavy in site mode only hits targets in range and does not chase.
 - When the target dies or leaves sight, the units stop and go back to guarding.
 
-### 3. ATTACK_MOVE x z id...
+### STOP
 
-Walk to the point, fighting enemies met on the way. Buildings are hit only when no enemy unit is in range. Formation rules are as for MOVE. With wire charge researched, melee units charge on their own.
+Drop all orders and guard the spot.
 
-### 4. STOP id...
+### HOLD
 
-Drop all orders and guard the spot (attacking units). Cargo, construction sites and attack cooldowns stay. A wire charge in progress ends at once.
+Stand still and attack only enemies that come into range.
 
-### 5. HOLD id...
+### SIEGE
 
-Stand still and attack only enemies that come into range. Allies do not push the unit either.
+Switch heavies to **site mode** (1) or back to mobile mode (0). It works for Rammers, Nailers, ASH and Pour Cannons.
 
-### 6. SIEGE 1|0 id...
+- In site mode a heavy cannot move but is stronger: Rammers and Nailers hit harder and farther, ASH repairs more, and the Pour Cannon fires long-range area shells.
+- Switching takes time; meanwhile the unit cannot move or attack. A unit already in that mode or switching is left alone.
+- The Pour Cannon cannot shell targets too close, and a shell you order with `ATTACK` also hurts your own heavies in the blast.
+- The current mode comes in `SIEGE_STATE` (`unit.siege_mode`), attack and range per mode in `STATS`.
 
-Deploy (1) or pack up (0) steam artillery (type 5).
+### FOLLOW
 
-- Deploying and packing take time; meanwhile the unit cannot move or attack. A unit already in that mode or switching is left alone (the switch does not restart).
-- Deployed, it cannot move, its range is longer and it deals splash damage around the target. It cannot hit targets too close (inside its minimum range).
-- The current mode comes in `SIEGE_STATE`, attack and range per mode in `STATS`.
+Army units **escort** one of your pilots: they walk with the pilot and fight what the pilot fights.
 
-### 7. TUNNEL tunnelID id...
+- The target is a living pilot unit from `bot.pilots`. Workers and heavies in site mode do not join.
+- Another order releases only the units it names. The escort survives the pilot's death and follows again after the respawn.
+- Escort sizes come in `ESCORT` (`state.escorts`). To attach new units automatically use [`ARMY_RALLY`](#army_rally).
+- Refusal: 호위할 수 있는 아군 파일럿이 아님 (not a pilot you can escort).
 
-Your units walk to the tunnel and, on touching its wall, appear in a free spot beside its partner tunnel.
+### TUNNEL
 
-- The tunnel and its partner must both be your team's and finished. Otherwise `ERR 연결된 땅굴이 없음` (no linked tunnel).
-- Deployed steam artillery cannot use it. Units stand without orders after coming out.
+Your units walk to the tunnel and, on touching its wall, come out beside its partner. Both must be your team's and finished. Units stand without orders afterwards.
+
+- Refusal: 연결된 땅굴이 없음 (no linked tunnel).
 
 ## Resources
 
-### 8. GATHER resourceID id...
+Wood and oil count in your stock (`STOCK`) once they lie as piles in the **storage zone**. Ether has to reach your HQ.
 
-Workers gather. What they gather counts in your stock (`STOCK`) only after they carry it to the closest finished dropoff (HQ or branch).
+### GATHER
 
-- **Trees**: a tree ID ([trees in messages.md](messages.md#trees-and-the-map)). One worker fits one tree at a time (walking there counts). If it is taken, the server sends the worker to a nearby tree. A tree that runs out disappears (`TREE id 0`) and the worker moves to a nearby one.
-- **Oil**: the ID of your team's **finished** oil derrick (type 7). Workers gather from spots next to the derrick's wall.
-- **Coal drill** (type 10): the ID of your team's finished coal drill. It gives wood without end.
-- Unknown resources and enemy or unfinished buildings are ignored silently.
-- State: while gathering, `STATE id GATHER amount resourceID ...`; while walking to and fro, `IDLE`. The library's `gatherers(resource)` remembers the last GATHER it sent, so it counts walking workers too.
+- **Trees**: only trees touching your [gathering zone](#log_zone). One worker per tree; if it is taken, the server sends the worker to another zone tree nearby. A used-up tree vanishes and never grows back.
+- **Oil derrick** (oil) and **coal drill** (wood): the ID of your team's finished building. Workers enter a derrick one at a time. A worker inside is off the map (`HIDE`, then `UNIT` when it comes out), so `self.workers` misses it for a moment. Usually you only set the headcount with [`PUMP_CREWS`](#pump_crews).
+- **Ether**: the ID of a vent or a dropped canister (`state.ether`). The worker fills one canister, carries it to your closest HQ, and goes back while gas is left. You may send workers ahead to a vent whose next eruption is announced (`next_tick`). A carrier that dies drops its canister, and either team can pick it up.
+- The work board and army production never take a worker you sent with `GATHER`. It rejoins the board a few seconds after that work ends.
+- Refusal: 채집 구역 밖의 나무 (tree outside the gathering zone). Unknown resources and enemy buildings are ignored silently.
 
-### 9. RETURN dropoffID id...
+### RETURN
 
-Workers carrying cargo return it to the given finished HQ or branch of your team. If they were gathering, they go back to it afterwards. Empty-handed workers and unfinished or enemy buildings are refused (ignored).
+Workers carrying cargo go and drop it now. Name your team's finished HQ; the workers walk to the closest storage with room. If they were gathering, they go back to it afterwards.
+
+### GATHER_IDLE
+
+Sends every worker standing around to a free tree in the gathering zone. Idle workers go there **on their own** after a few seconds, so you need this only to skip the wait.
+
+- Refusals: 쉬는 크루 없음 (nobody is idle), 벌목할 나무 없음 (no free tree in the zone).
+
+### LOG_ZONE
+
+Adds (1) or clears (0) a rectangle of cells, both corners included, in your team's **gathering zone**. Workers fell only trees touching it.
+
+- **A match starts with no gathering zone.** Nobody works until you paint one. `distribute_workers()` paints around the trees closest to your HQ, enough for your workers.
+- A cell belongs to one zone at most. Painting another zone replaces it.
+- Changed rows come in `LOG_ZONE_ROW` (`state.logging_zone`).
+
+### STORE_ZONE
+
+Adds or clears your team's **storage zone**, with the rules of `LOG_ZONE`; tree and terrain cells cannot be painted. You start with a small zone around the HQ. Paint one beside a derrick or a far forest and the workers walk less.
+
+- Each 2×2 block starting on even cell numbers holds one pile of one resource (`PILE`, `state.piles`). Nothing can be built on a pile.
+- Without room, workers spill beside the HQ and you get `STORE_FULL`. Workers carry spilled piles back once there is room.
+- Enemies can attack piles to shrink them (`PILE_HIT`).
+
+### PUMP_CREWS
+
+How many workers a derrick or coal drill keeps (0 to `state.pump_staff_max`). The work board sends idle (else felling) workers when some are missing and releases extra ones. A new building starts with a default headcount.
+
+- The wanted and the current number come in `PUMP_STAFF` (`bot.pump_staff(building)`). Workers inside a derrick count.
 
 ## Construction
 
-### 10. BUILD buildingType x z workerID
+You pay when you give the command. The cost is reserved on your storage piles; workers haul it to the site, then construction starts.
 
-The worker builds a building there. Buildable types are the ones with a `BUILD_DEF` (2 to 11).
+### BUILD
 
-1. **When the command arrives** the server checks: your worker, resources (wood, oil), HQ tier (`REQUIRES_TIER`), prerequisite buildings (`REQUIRES BUILDING`), inside the map, not on a road. If any fails you get `ERR` and the worker keeps its old orders.
-2. The server snaps the coordinates to the grid: the building's lower-left corner sits on a grid line, so an even side centers on a grid line and an odd side on a cell center (library: `map.snap_building`). Sizes come in `BODY BUILDING`.
-3. An **oil derrick** (7) aimed inside an oil field (`map.oil_fields`) stands on that field's center. One derrick per field.
-4. When the worker **arrives** next to the site the server checks again. Trees, terrain or buildings give `ERR 자리가 막힘` (site blocked); units standing there make it wait a moment. **The cost is paid now** (if you spent it while the worker walked, `ERR 자원 부족`, not enough resources). The library subtracts that cost from `self.wood` and `self.oil` while the worker walks.
-5. When the site stands you get `BUILDING` and `CONSTRUCTION id 0`, and work goes on while the worker stays next to it. If the worker gets another order or dies, construction pauses (resume it with `CONSTRUCT`).
-- Refusals (Korean text from the server): 지을 수 없는 건물 (not a buildable building), 지을 수 없는 유닛 (that unit cannot build), 자원 부족 (not enough resources), HQ N티어 필요 (HQ tier N needed), 선행 건물 필요 (prerequisite building needed), 맵 밖 (outside the map), 도로에는 건물을 지을 수 없습니다 (no buildings on roads), 시추탑은 유전 위에만… (derricks only on oil fields), 갈 수 없는 자리 (unreachable), 자리가 막힘 (site blocked).
-- Take care not to block paths or production exits with buildings. A production building blocked on every side cannot let units out and waits. The library's `find_placement` leaves one free cell around a building by default.
+Puts a building on your team's **work board** (`JOB`, `state.jobs`). Without a worker ID the server sends a close worker. Buildable types are the ones with a `BUILD_DEF`.
 
-### 11. CONSTRUCT buildingID workerID
+1. **When the command arrives** the server checks resources, HQ tier, prerequisite buildings, and that the spot is inside the map and not on a road or a pile. Then you pay.
+2. The coordinates snap to the grid (`map.snap_building`). A derrick aimed inside an oil field (`map.oil_fields`) stands on its center.
+3. When the worker **arrives** the server checks again. A blocked site gives `ERR 자리가 막힘` and the whole cost back.
+4. When the building stands you get `BUILDING` and `CONSTRUCTION`, and work goes on while the worker stays next to it. If the builder dies, another worker resumes.
 
-Resume an unfinished building of your team at no extra cost. One worker builds a building at a time (`ERR 이미 짓는 중`, already being built). Finished or enemy buildings get `ERR 이어 지을 건물이 아님` (nothing to resume).
+- Refusals: 자원 부족 (not enough resources), HQ N티어 필요 (HQ tier N needed), 선행 건물 필요 (prerequisite needed), 맵 밖 (outside the map), 갈 수 없는 자리 (unreachable), 자리가 막힘 (site blocked), 도로에는 … (not on roads), 자원 더미 위에는 … (not on piles), 시추탑은 유전 위에만 … (derricks only on oil fields).
+- The library's `build_near` and `find_placement` avoid piles and the storage zone and keep one free cell around a building. A production building blocked on every side cannot let units out.
 
-### 12. CANCEL_BUILD buildingID
+### CONSTRUCT
 
-Cancel an unfinished construction **you started** (you paid for) and get part of the cost back. The builder stops. Otherwise `ERR 본인이 시작한 미완성 공사만 취소할 수 있음` (you can only cancel your own unfinished constructions).
+That worker resumes an unfinished building of your team at no extra cost. One worker builds a building at a time.
 
-### 13. TUNNEL_EXIT tunnelID x z
+- Refusals: 이미 짓는 중 (already being built), 이어 지을 건물이 아님 (nothing to resume).
 
-Open the exit of a **finished** tunnel (11) of your team. The exit is a tunnel of the same size, finished at once at no cost.
+### CANCEL_BUILD
 
-- Only a tunnel without an exit yet (one exit per tunnel, no exit from an exit).
-- The spot snaps to the grid as in BUILD and is checked the moment the command arrives: inside the map, not on a road, no terrain, buildings or units, and **in your team's sight now**.
-- When one of the pair falls, the other falls too. Links come in `TUNNEL_LINK`.
+Cancel an unfinished construction **you started** and get part of the cost back.
+
+### JOB_CANCEL
+
+Cancel a build job on the work board (`state.jobs`). Before the building stands the **whole cost** comes back; afterwards it is the same as `CANCEL_BUILD`. A haul job cannot be cancelled on its own.
+
+### TUNNEL_EXIT
+
+Opens the exit of your team's finished tunnel, free and finished at once. One exit per tunnel, and the spot must be **in your team's sight now**. When one of the pair falls, both fall.
 
 ## Production
 
-### 14. TRAIN buildingID unitType
+### TRAIN
 
-Put a unit in the production queue and **pay its cost and supply now**.
+Puts a unit in the production queue (at most 5 per building) and pays now. The HQ makes workers; the hangar Rammers, Nailers and ASH; the workshop Pour Cannons.
 
-- Building: a finished production building of your team. The HQ (0) trains workers; the barracks (4) knights, archers and medics; the workshop (8) flame automatons, steam artillery and refuelers. The producing building type is the second value of `TRAIN_DEF`.
-- Prerequisites (`REQUIRES UNIT`): medics need a finished forge, refuelers a finished research lab on your team.
-- A queue holds at most 5 jobs per building. Not enough supply (`SUPPLY`) is refused; a queued job takes its supply at once.
-- An HQ upgrading its tier cannot train.
-- Finished units come out in a free spot around the building and walk to its rally point. Queues come in `QUEUE`.
-- Refusals: 사용할 수 없는 생산 건물 (unusable production building), HQ 업그레이드 중에는 생산할 수 없음 (no training while the HQ upgrades), 생산할 수 없는 유닛 (cannot train that unit), 선행 건물 필요 (prerequisite needed), 대기열이 가득 참 (queue full), 인구 부족 (not enough supply), 자원 부족 (not enough resources).
+- **Heavies are made from workers.** When the job's turn comes the server sends workers into the building, and production starts once they and the cost loads have arrived. `TRAIN_DEF` says how many workers it takes (two for a Pour Cannon).
+- **The more workers you have, the more each new one costs and the longer it takes.** Current values come in `TRAIN_TIME`, and `bot.unit_cost(U.CREW)` includes them.
+- ASH needs a finished forge (`REQUIRES`). An HQ raising its tier cannot make workers.
+- Refusals: 크루 없음 (no worker), 자원 부족 (not enough resources), 선행 건물 필요 (prerequisite needed), 대기열이 가득 참 (queue full), HQ 업그레이드 중에는 생산할 수 없음 (the HQ is upgrading). A waiting job that runs out of workers is cancelled with part of its cost back.
 
-### 15. CANCEL_TRAIN buildingID jobID
+### CANCEL_TRAIN
 
-Cancel a job you queued and get its cost back. The job ID is the first value of `jobID:type:owner` in `QUEUE` (library: `building.queue[i].id`). Cancelling the first job resets its progress to 0.
+Cancel a job you queued and get part of its cost back. The job ID is `building.queue[i].id`. Workers who had gone in come out again.
 
-### 16. RALLY buildingID MOVE x z | GATHER resourceID | CLEAR
+### CREW_TARGET
 
-Set a production building's rally point. You can set it while it is still being built.
+Set how many workers you want. While you have fewer (counting queued ones) the HQ makes them one at a time by itself, and waits without an `ERR` when wood is short. 0 turns it off. The current value is `state.crew_target`.
 
-- `MOVE x z`: new units walk there (outside the map is refused).
-- `GATHER resourceID`: buildings that train workers (the HQ) only. New workers chop that tree.
-- `CLEAR`: remove the rally point.
-- The current value comes in `RALLY`.
+### RALLY
+
+A production building's rally point: `MOVE x z` a spot, `GATHER treeID` a tree new workers fell (HQ only), `CLEAR` none.
+
+### ARMY_RALLY
+
+The rally point shared by hangars and workshops without their own.
+
+- `MOVE x z`: new army units walk there (`state.army_rally`).
+- `FOLLOW pilotPlayerID`: new army units escort that pilot (`state.army_rally_pilot`). The library also takes a pilot unit, as in `army_rally(pilot=self.pilots[0])`. It is cleared when the pilot dismisses the escort.
+- `CLEAR`: none.
 
 ## Research
 
-### 17. UPGRADE_TOWNHALL hqID
+Research is paid straight from stock, without hauling. If the building falls, the research is lost without a refund; finished research stays. One building does one research at a time.
 
-Raise your team's HQ tier. Cost (wood, oil) and time are the last three values of `TEAM_TIER`. Tier 2 opens: workshop, research lab, coal drill, tunnel, tier-2 minion upgrades, stronger HQ and fortresses.
+### UPGRADE_TOWNHALL
 
-- Your team's finished HQ, and **its production queue must be empty**; while upgrading, that HQ cannot train workers.
-- Both wood and oil must be there; nothing is taken if one is short.
-- In the demo tier 2 is the last. If the HQ falls, an upgrade in progress is cancelled without refund; finished tiers stay.
-- Refusals: 사용할 수 없는 HQ (unusable HQ), HQ 업그레이드가 이미 진행 중 (an upgrade is already running), HQ가 이미 N티어임 (the HQ is already tier N), 생산 대기열을 비운 뒤 HQ 업그레이드 가능 (empty the queue first), HQ 업그레이드 나무/기름 부족 (not enough wood / oil).
+Raises the team's HQ tier. Tier 2 opens the workshop, research lab, coal drill, tunnel and tier-2 gears, and strengthens the HQ and fortresses. The HQ's queue must be empty. Costs are in `TEAM_TIER`; tier 2 is the last for now.
 
-### 18. UPGRADE_ARMY forgeID ATTACK|HP
+### UPGRADE_ARMY
 
-Research one level of attack or health at a finished forge (5). It applies to your team's lane minions and trained mercenaries (not workers). Cost, time and the maximum level are in `ARMY_UPGRADE`.
+One more level of attack or health at the forge, for your gears and heavies. Costs and levels are in `ARMY_UPGRADE`.
 
-- One research at a time per forge, and one of each kind at a time per team.
-- If the forge falls during research, it is cancelled without refund. Finished levels stay.
+### RESEARCH_RAMMER_PLATE
 
-### 19. RESEARCH_KNIGHT_CHARGE labID
+More health and armor for Rammers, at the forge, once per team (`RAMMER_PLATE`).
 
-With HQ tier 2 and a finished research lab (9), research the knights' wire charge. Once per team. Its state comes in `KNIGHT_RESEARCH`, each knight's charge in `KNIGHT_CHARGE`.
+### RESEARCH_ITEM_DISCOUNT
 
-## Minions
+Cheaper items for your pilots, at the research lab, once per team (`ITEM_RESEARCH`).
 
-Each lane has a wave composition (a list of minion types), and minions come out in that composition at a fixed interval. The composition belongs to the team. All three commands take a `lane` (from 0, in `map.lanes` order) and a **revision** (the value in the latest `MINION_LANE`). With a stale revision you get `ERR 미니언 편성이 변경되었습니다…` (the composition changed) and the current composition (`MINION_LANE`), and nothing changes. The library fills in the revision for you. A changed composition applies **from the next wave**.
+## Gears
 
-### 20. MINION_SET lane revision slot type
+Gears are the soldiers that march down each lane at a fixed interval by themselves. A commander changes the lineup, which applies **from the next wave**. All three commands take the lane number (from 0, in `map.lanes` order) and the **revision** of the latest `GEAR_LANE`; a stale revision is refused. The library fills it in.
 
-At HQ tier 2, turn one slot into a tier-2 minion, **once** (it cannot be undone). Melee (100) slot → furnace (103) or warden (104); ranged (101) slot → arc (105). Cost and the tier needed are in `MINION_UPGRADE`. Other types, slots already upgraded and the healer slot are refused.
+### GEAR_ADD
 
-### 21. MINION_ADD lane revision type
+Buys one more slot with **ether**. The price is in `GEAR_ADD_COST`, the types you may add in `GEAR_OPTION`, the most slots in `GEAR_RULES`. `bot.can_add_gear(lane)` says whether you can buy one now. Each extra slot slightly lowers the experience that lane's gears give the enemy.
 
-Add a slot with **magic stones** (`STOCK 3`). The price is `MINION_ADD_COST`, the types you can add `MINION_OPTION`, the most slots per lane `MINION_RULES`. Magic stones come from the central magic stone, big jungle nuggets and destroying enemy fortresses (when heroes get them, they go to the commander). The more slots, the less experience each minion kill in that lane gives (`MINION_XP_RULE`).
+### GEAR_SET
 
-### 22. MINION_MOVE lane revision from to
+With HQ tier 2, turns a slot into a tier-2 gear **once**: melee (100) → furnace (103) or warden (104), ranged (101) → arc (105). It cannot be undone. Costs are in `GEAR_UPGRADE`.
 
-Move the minion in slot `from` to slot `to`, shifting the ones between by one. Free. Example: `[100, 101, 102]` with 0→2 gives `[101, 102, 100]`.
+### GEAR_MOVE
+
+Moves the gear in slot `from` to slot `to` and shifts the ones between. Free.
 
 ## Support
 
-### 23. DELIVER_ITEM crateID workerID...
+### DELIVER_ITEM
 
-An item a hero buys appears as a **crate** (`ITEM_CRATE`) near the base. When a commander's worker carries it to that hero, the hero equips it (the hero can also come and pick it up). The first able worker in the list goes.
+An item a pilot buys appears as a **crate** (`ITEM_CRATE`) near your base, and the pilot equips it when a worker brings it. The first able worker in the list goes. `deliver_item_crates()` sends a close worker for each waiting crate. Undelivered crates leave your pilots weak.
 
-- Only your team's crates nobody carries yet (carrier 0 in `ITEM_CRATE`). Others are ignored silently.
-- If a worker carrying a crate dies, the enemy team gets extra experience and gold.
-- The library's `deliver_item_crates()` sends the closest worker to each waiting crate. AI heroes buy items, so if nobody carries the crates your heroes stay weaker.
+### SIGNAL
+
+A ping only your team sees: `ATTACK` (attack here), `DANGER` or `GOING` (on my way). It changes nothing in the game. Too many in a short time are dropped without an answer. AI pilots do not read pings.

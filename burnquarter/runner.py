@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from .gamemap import GameMap
 from .lang import say
 from .state import GameState
+from .wire import packet, read_lines
 
 KIT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER_NAME = "burnquarter-server.exe" if os.name == "nt" else "burnquarter-server"
@@ -63,14 +64,14 @@ def default_map() -> str | None:
     return find_file(os.path.join(KIT_ROOT, "maps", "test.json"), os.path.join(KIT_ROOT, "..", "maps", "test.json"))
 
 
-def run_game(bot, *, team: int = 1, opponent: str = "rule", heroes: str = "rule", realtime: bool = False,
+def run_game(bot, *, team: int = 1, opponent: str = "rule", pilots: str = "rule", realtime: bool = False,
              time_limit: float = 30, server: str | None = None, map_path: str | None = None,
              replay: str | None = None, server_log: str | None = None, policies: str | None = None,
              verbose: bool = False) -> Result:
     """Plays one practice match on a fresh local server and returns the Result.
 
-    team: 1 or 2. opponent / heroes: "rule" (rule bots) or "policy" (the official learned
-    policies in policies/). heroes applies to both teams' AI heroes. time_limit: game
+    team: 1 or 2. opponent / pilots: "rule" (rule bots) or "policy" (learned policies
+    in policies/, when the release has them). pilots applies to both teams' AI pilots. time_limit: game
     minutes before TIME_LIMIT. replay: a .json path for tools/replay-viewer.html.
     """
     server = server or default_server()
@@ -85,7 +86,7 @@ def run_game(bot, *, team: int = 1, opponent: str = "rule", heroes: str = "rule"
     if realtime:
         args.append("-practice-realtime")
     policies = policies or os.path.join(KIT_ROOT, "policies")
-    for flag, choice, name in (("-rl-policy", opponent, "commander.json"), ("-rl-hero-policy", heroes, "hero.json")):
+    for flag, choice, name in (("-rl-policy", opponent, "commander.json"), ("-rl-pilot-policy", pilots, "pilot.json")):
         if choice == "policy":
             path = os.path.join(policies, name)
             if not os.path.exists(path):
@@ -152,11 +153,11 @@ def connect(bot, host: str = "127.0.0.1", port: int = 7777, *, map_path: str | N
     bot.state = state
     sock = socket.create_connection((host, port))
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    lines = sock.makefile("r", encoding="utf-8", newline="\n")
-    send = lambda text: sock.sendall(text.encode("utf-8"))
+    packets = sock.makefile("rb")
+    send = lambda *commands: sock.sendall(b"".join(packet(command) for command in commands))
     next_step = None
     try:
-        for line in lines:
+        for line in read_lines(packets):
             keyword = state.handle(line)
             if keyword == "TICK_END":
                 if next_step is not None and state.tick >= next_step:
@@ -166,18 +167,18 @@ def connect(bot, host: str = "127.0.0.1", port: int = 7777, *, map_path: str | N
                 if server_hash != game_map.hash:
                     raise RuntimeError(say(f"맵 파일이 서버와 다릅니다: {game_map.path}",
                                                f"the map file differs from the server's: {game_map.path}"))
-                send(f"MAP_READY {game_map.hash} " + (f"TICKET {ticket}\n" if ticket else "COMMANDER\n"))
+                send(f"MAP_READY {game_map.hash} " + (f"TICKET {ticket}" if ticket else "COMMANDER"))
             elif keyword == "WELCOME":
                 if state.role != "COMMANDER":
                     raise RuntimeError(say(f"지휘관 자리가 아닙니다: {line.strip()}", f"not a commander seat: {line.strip()}"))
-                send("LOADED\n")
+                send("LOADED")
             elif keyword == "MATCH_START":
                 bot.on_start()
                 next_step = _step(bot, state, send)
             elif keyword == "MATCH_END":
                 winner, reason, seconds = state.result
                 result = Result(state.team, winner, reason, seconds)
-                send("LEAVE\n")
+                send("LEAVE")
                 bot.on_end(result)
                 return result
             elif keyword == "ERR" and verbose:
@@ -198,5 +199,5 @@ def _step(bot, state: GameState, send) -> int:
     commands, bot._commands = bot._commands, []
     ticks = max(1, min(int(bot.step_ticks), 1800))
     commands.append(f"STEP {ticks}")
-    send("\n".join(commands) + "\n")
+    send(*commands)
     return state.tick + ticks

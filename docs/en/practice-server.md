@@ -1,6 +1,6 @@
 # The practice server
 
-`server/burnquarter-server` (`.exe` on Windows) is the same program as the real match server. Run with `-practice`, it opens one match on this computer without a lobby. An outside bot joins the commander seat and the server AI plays the other seven seats (three heroes on your team, the enemy commander and three enemy heroes). Rules, sight, messages and the result are the same as online.
+`server/burnquarter-server` (`.exe` on Windows) is the same program as the real match server. Run with `-practice`, it opens one match on this computer without a lobby. An outside bot joins the commander seat and the server AI plays the other five seats (two pilots on your team, the enemy commander and two enemy pilots). Rules, sight, messages and the result are the same as online.
 
 `play.py` and `burnquarter.run_game()` start the server for you, so you usually do not need this page. Read it when you write a bot in another language or start the server yourself to debug.
 
@@ -17,16 +17,16 @@ burnquarter-server -practice 1 -listen 127.0.0.1:7777 -map maps/test.json
 | `-map path` | The map file. It must be the same file the bot reads. |
 | `-max-duration 30m` | **Game-time** limit. After it, `MATCH_END 0 TIME_LIMIT`. Default 2 hours. |
 | `-practice-realtime` | Run in real time (30 ticks a second). Lockstep by default. |
-| `-rl-policy policies/commander.json` | The AI commander uses the official learned policy. Without it, a rule bot. |
-| `-rl-hero-policy policies/hero.json` | The AI heroes (both teams) use the official learned policy. Without it, rule bots. |
+| `-rl-policy policies/commander.json` | The AI commander uses a learned policy. Without it, a rule bot (the 0.2.0 release has no policies). |
+| `-rl-pilot-policy policies/pilot.json` | The AI pilots (both teams) use a learned policy. Without it, rule bots. |
 | `-match-replay replays/a.json` | Save a replay at the end. Open a `.json` in `tools/replay-viewer.html` with its [파일 열기] (Open file) button (a path ending in `.gz` is gzipped). |
 | `-load-timeout 90s` | Real time to wait for bots to connect and send `LOADED`. If no bot came by then, the server exits; if one of two bots came, the AI takes the empty seat and the match starts. |
 
-When ready, it prints `PRACTICE_READY 127.0.0.1:port` on standard output. When the match ends it prints `MATCH_RESULT {json}` (level per team, hero kills and deaths per seat) and exits once the bots leave. The log goes to standard error.
+When ready, it prints `PRACTICE_READY 127.0.0.1:port` on standard output. When the match ends it prints `MATCH_RESULT {json}` (level per team, pilot kills and deaths per seat) and exits once the bots leave. The log goes to standard error.
 
 ## Connecting
 
-1. Connect over TCP; `MAP 2 <sha256>` arrives.
+1. Connect over TCP; `MAP 4 <sha256>` arrives.
 2. Send `MAP_READY <sha256> COMMANDER`. No ticket is needed; you take the first free commander seat. With no free seat or a different hash, the connection closes.
 3. After the snapshot (`WORLD_READY`, `WELCOME …`, definitions, units) send `LOADED`.
 4. The match starts with `MATCH_START`.
@@ -51,10 +51,10 @@ STEP n        # you may advance n more ticks (1 to 1800)
 
 ## Writing a bot in another language
 
-It is a line-based TCP protocol, so any language works. The minimum:
+It is TCP, so any language works. Commands and messages are both [binary packets](messages.md#packets): `burnquarter/schema.txt` is the table of every field, and `burnquarter/wire.py` is an example that converts them with it. The minimum:
 
 ```text
-← MAP 2 3f2a…            → MAP_READY 3f2a… COMMANDER
+← MAP 4 3f2a…            → MAP_READY 3f2a… COMMANDER
 ← … WELCOME 1 1 COMMANDER → LOADED
 ← MATCH_START             → (commands) STEP 6
 ← … TICK_END 6            → (commands) STEP 6
@@ -62,7 +62,7 @@ It is a line-based TCP protocol, so any language works. The minimum:
 ← MATCH_END 2 BASE_DESTROYED 702  → LEAVE
 ```
 
-Messages are in [messages.md](messages.md), commands in [commands.md](commands.md). See `burnquarter/state.py` for how to fold them into a state. Lines are UTF-8 (refusal reasons are Korean).
+Messages are in [messages.md](messages.md), commands in [commands.md](commands.md). See `burnquarter/state.py` for how to fold them into a state. Text is UTF-8 (refusal reasons are Korean).
 
 ## Replays
 

@@ -1,10 +1,11 @@
-"""Basic macro: economy, supply, two barracks, forge research, oil, HQ tier 2, then push a lane.
+"""Basic macro: economy, two hangars, forge research, oil, HQ tier 2, then push a lane.
 
 A readable starting point rather than a strong bot. Every step it:
-  1. keeps workers busy (wood, oil, hero item crates),
-  2. builds supply before it runs out, then barracks, forge, an oil derrick, HQ tier 2,
-  3. trains knights and archers, researches attack/health,
-  4. buys extra minion slots with magic stones,
+  1. keeps workers (crews) busy: wood, oil, ether, the pilots' item crates,
+  2. builds hangars (BARRACKS), a forge, an oil derrick, HQ tier 2,
+  3. turns spare workers into Rammers and Nailers (a worker walks into the hangar),
+     researches attack/health,
+  4. buys extra gear slots with ether,
   5. gathers the army in front of the base and pushes one lane when it is big enough.
 
     python play.py examples/basic_macro.py --games 3
@@ -17,8 +18,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import burnquarter as bq  # noqa: E402
 from burnquarter import BuildingType as B, UnitType as U
 
-WORKER_TARGET = 18
-OIL_WORKERS = 3
+CREWS = 18
+ARMY_CREW_FLOOR = 12  # Army units are made from workers: keep at least this many gathering.
+OIL_CREWS = 3
+ETHER_CREWS = 3
 ATTACK_SIZE = 20
 RETREAT_SIZE = 8
 
@@ -28,7 +31,7 @@ class BasicMacro(bq.Bot):
         home, enemy = self.start_location, self.enemy_start_location
         # Gather point a little in front of the HQ, towards the enemy.
         self.gather_point = (home[0] + (enemy[0] - home[0]) * 0.12, home[1])
-        self.lane = self.map.lanes[0].path(self.team)  # Replaced by our heroes' lane when we attack.
+        self.lane = self.map.lanes[0].path(self.team)  # Replaced by our pilots' lane when we attack.
         self.waypoint = 0
         self.attacking = False
 
@@ -38,28 +41,23 @@ class BasicMacro(bq.Bot):
         self.economy()
         self.build_order()
         self.production()
-        self.minions()
+        self.gears()
         self.army_control()
 
     # 1. Workers
     def economy(self):
-        hq = self.townhall
-        if hq is not None and hq.is_idle and len(self.workers) < WORKER_TARGET and self.can_train(U.WORKER):
-            self.train(hq, U.WORKER)
+        if self.state.crew_target != CREWS:
+            self.set_crew_target(CREWS)  # The HQ keeps making crews up to this many by itself.
         derrick = self.structures.of_type(B.OIL_DERRICK).ready.closest_to(self.start_location)
-        if derrick is not None and len(self.gatherers(derrick)) < OIL_WORKERS:
-            # Take an idle worker, else one chopping wood with empty hands.
-            spare = self.idle_workers or self.workers.filter(lambda w: w.activity == "GATHER" and w.carrying == 0)
-            if spare:
-                self.gather(derrick, spare.closest_to(derrick))
+        if derrick is not None and self.pump_staff(derrick)[0] != OIL_CREWS:
+            self.pump_crews(derrick, OIL_CREWS)  # The work board keeps that many workers there.
         self.distribute_workers()
+        if len(self.workers) >= ARMY_CREW_FLOOR:
+            self.gather_ether(ETHER_CREWS)
         self.deliver_item_crates()
 
     # 2. Buildings
     def build_order(self):
-        if self.supply_cap < 80 and self.supply_left < 4 + 2 * len(self.structures.of_type(B.BARRACKS)) \
-                and self.already_pending(B.SUPPLY) == 0:
-            self.build_near(B.SUPPLY)
         barracks = len(self.structures.of_type(B.BARRACKS)) + self.already_pending(B.BARRACKS)
         if len(self.workers) >= 10 and barracks < 2:
             self.build_near(B.BARRACKS, self.gather_point)
@@ -78,9 +76,10 @@ class BasicMacro(bq.Bot):
         for barracks in self.structures.of_type(B.BARRACKS).ready:
             if barracks.rally is None:
                 self.rally(barracks, *self.gather_point)
-        knights = len(self.army.of_type(U.KNIGHT))
-        archers = len(self.army.of_type(U.ARCHER))
-        self.train_from(B.BARRACKS, U.KNIGHT if knights <= archers else U.ARCHER)
+        rammers = len(self.army.of_type(U.RAMMER))
+        nailers = len(self.army.of_type(U.NAILER))
+        if len(self.workers) > ARMY_CREW_FLOOR:
+            self.train_from(B.BARRACKS, U.RAMMER if rammers <= nailers else U.NAILER)
         forge = self.structures.of_type(B.FORGE).ready.closest_to(self.start_location)
         upgrades = self.state.army_upgrades.get(self.team)
         if forge is not None and upgrades and forge.is_idle:
@@ -90,17 +89,16 @@ class BasicMacro(bq.Bot):
             if not busy and cost["next_seconds"] and self.wood >= cost["next_wood"] + 150 and self.oil >= cost["next_oil"]:
                 self.upgrade_army(forge, kind)
 
-    # 4. Minions: spend magic stones on an extra slot in the lane we push.
-    def minions(self):
-        if self.state.minion_add_cost and self.magic_stones >= self.state.minion_add_cost[1] and self.state.minion_options:
-            lane = self.map.lanes.index(self.map.lanes[0])
-            self.minion_add(lane, min(self.state.minion_options))
+    # 4. Gears: spend ether on an extra slot in every wave of the first lane.
+    def gears(self):
+        if self.can_add_gear(0) and self.state.gear_options:
+            self.gear_add(0, min(self.state.gear_options))
 
     # 5. Army: defend the base first, else gather, push along the lane's waypoints,
     #    and fall back when too few are left.
     def army_control(self):
         army = self.army
-        intruders = self.enemy_units.filter(lambda e: not e.is_worker and e.distance_to(self.start_location) < 28)
+        intruders = self.enemy_units.filter(lambda e: not e.is_crew and e.distance_to(self.start_location) < 28)
         if intruders and army:
             target = intruders.closest_to(self.start_location)
             self.attacking = False
@@ -112,7 +110,7 @@ class BasicMacro(bq.Bot):
             self.move(army, *self.gather_point)
         elif not self.attacking and len(army) >= ATTACK_SIZE:
             self.attacking, self.waypoint = True, 0
-            self.lane = self.hero_lane()
+            self.lane = self.pilot_lane()
         if not self.attacking:
             stray = army.filter(lambda u: u.distance_to(self.gather_point) > 8 and self.is_idle(u))
             if stray:
@@ -126,12 +124,11 @@ class BasicMacro(bq.Bot):
         if idle:
             self.attack_move(idle, *target)
 
-    def hero_lane(self) -> list:
-        """Waypoints of the lane our AI heroes are closest to, so the army fights beside them."""
-        heroes = self.allied_units.filter(lambda u: u.is_hero)
-        if not heroes:
+    def pilot_lane(self) -> list:
+        """Waypoints of the lane our pilots are closest to, so the army fights beside them."""
+        if not self.pilots:
             return self.map.lanes[0].path(self.team)
-        center = heroes.center
+        center = self.pilots.center
         lane = min(self.map.lanes, key=lambda l: min((p[0] - center[0]) ** 2 + (p[1] - center[1]) ** 2 for p in l.points))
         return lane.path(self.team)
 

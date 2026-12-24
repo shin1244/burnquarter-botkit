@@ -1,6 +1,6 @@
 # 연습 서버
 
-`server/burnquarter-server`(Windows는 `.exe`)는 실제 경기 서버와 같은 프로그램입니다. `-practice`로 실행하면 로비 없이 이 컴퓨터에서 한 판을 열고, 외부 봇이 지휘관 자리에 접속하며 나머지 일곱 자리(같은 편 영웅 셋, 상대 지휘관과 영웅 셋)는 서버 AI가 맡습니다. 규칙·시야·메시지·승패는 온라인 경기와 같습니다.
+`server/burnquarter-server`(Windows는 `.exe`)는 실제 경기 서버와 같은 프로그램입니다. `-practice`로 실행하면 로비 없이 이 컴퓨터에서 한 판을 열고, 외부 봇이 지휘관 자리에 접속하며 나머지 다섯 자리(같은 편 파일럿 둘, 상대 지휘관과 파일럿 둘)는 서버 AI가 맡습니다. 규칙·시야·메시지·승패는 온라인 경기와 같습니다.
 
 `play.py`와 `burnquarter.run_game()`이 서버를 알아서 띄우므로 보통은 이 문서를 볼 필요가 없습니다. 다른 언어로 봇을 만들거나 서버를 직접 띄워 디버깅할 때 보세요.
 
@@ -17,16 +17,16 @@ burnquarter-server -practice 1 -listen 127.0.0.1:7777 -map maps/test.json
 | `-map 경로` | 맵 파일. 봇이 읽는 파일과 같아야 합니다. |
 | `-max-duration 30m` | **게임 시간** 제한. 넘으면 `MATCH_END 0 TIME_LIMIT`. 기본 2시간. |
 | `-practice-realtime` | 실제 시간(초당 30틱)으로 진행. 기본은 lockstep. |
-| `-rl-policy policies/commander.json` | AI 지휘관을 공식 학습 정책으로. 없으면 규칙 봇. |
-| `-rl-hero-policy policies/hero.json` | AI 영웅(양 팀)을 공식 학습 정책으로. 없으면 규칙 봇. |
+| `-rl-policy policies/commander.json` | AI 지휘관을 학습 정책으로. 없으면 규칙 봇(0.2.0 릴리스에는 정책이 없음). |
+| `-rl-pilot-policy policies/pilot.json` | AI 파일럿(양 팀)을 학습 정책으로. 없으면 규칙 봇. |
 | `-match-replay replays/a.json` | 끝나면 리플레이 저장. `.json`은 `tools/replay-viewer.html`에서 [파일 열기]로 봅니다(`.gz`로 끝나면 gzip). |
 | `-load-timeout 90s` | 봇이 접속해 `LOADED`를 보낼 때까지 기다리는 실제 시간. 그때까지 아무 봇도 오지 않으면 서버가 끝나고, 봇 둘 중 하나만 왔으면 남은 자리는 AI가 맡고 시작합니다. |
 
-준비가 되면 표준 출력에 `PRACTICE_READY 127.0.0.1:포트`를 찍습니다. 경기가 끝나면 `MATCH_RESULT {json}`(편별 레벨, 자리별 영웅 처치·죽음)을 찍고, 봇이 나가면 종료합니다. 로그는 표준 오류로 나옵니다.
+준비가 되면 표준 출력에 `PRACTICE_READY 127.0.0.1:포트`를 찍습니다. 경기가 끝나면 `MATCH_RESULT {json}`(편별 레벨, 자리별 파일럿 처치·죽음)을 찍고, 봇이 나가면 종료합니다. 로그는 표준 오류로 나옵니다.
 
 ## 접속
 
-1. TCP로 접속하면 `MAP 2 <sha256>`이 옵니다.
+1. TCP로 접속하면 `MAP 4 <sha256>`이 옵니다.
 2. `MAP_READY <sha256> COMMANDER`를 보냅니다. 입장권은 필요 없고 비어 있는 첫 지휘관 자리에 앉습니다. 자리가 없거나 해시가 다르면 연결이 끊깁니다.
 3. 스냅샷(`WORLD_READY`, `WELCOME …`, 정의, 유닛)을 받은 뒤 `LOADED`를 보냅니다.
 4. `MATCH_START`가 오면 경기가 시작됩니다.
@@ -51,10 +51,10 @@ STEP n        # n틱(1~1800) 더 진행해도 된다
 
 ## 다른 언어로 만들기
 
-TCP 줄 프로토콜이라 어떤 언어로도 됩니다. 최소 순서:
+TCP라 어떤 언어로도 됩니다. 보내는 명령도 받는 메시지도 [바이너리 패킷](messages.md#패킷)입니다. `burnquarter/schema.txt`가 모든 칸의 표이고, `burnquarter/wire.py`가 그 표를 읽어 바꾸는 예입니다. 최소 순서:
 
 ```text
-← MAP 2 3f2a…            → MAP_READY 3f2a… COMMANDER
+← MAP 4 3f2a…            → MAP_READY 3f2a… COMMANDER
 ← … WELCOME 1 1 COMMANDER → LOADED
 ← MATCH_START             → (명령들) STEP 6
 ← … TICK_END 6            → (명령들) STEP 6

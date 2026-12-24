@@ -9,12 +9,12 @@
         done = terminated or truncated
     env.close()
 
-The 23 commands take unit IDs and coordinates, which is hard to learn from scratch.
+The commands take unit IDs and coordinates, which is hard to learn from scratch.
 MacroBot offers a short list of macro actions built on the Bot helpers ("train a
 worker", "build a barracks", "attack"), a fixed-length observation and a shaping
 reward, while an autopilot does the chores every decision (idle workers to trees,
-oil workers, item crates, rally points, defending the base, marching the army along
-a lane). Subclass MacroBot to change any of these; the environment only hands its
+oil and ether workers, item crates, extra gear slots, rally points, defending the
+base, marching the army along a lane). Subclass MacroBot to change any of these; the environment only hands its
 decisions to your code. A MacroBot is an ordinary Bot, so the learned bot plays in
 play.py (and later online) with its choose() method.
 
@@ -37,20 +37,21 @@ class MacroBot(Bot):
     #: One decision per game second.
     step_ticks = 30
 
-    ACTIONS = ("NOOP", "TRAIN_WORKER", "BUILD_SUPPLY", "BUILD_BARRACKS", "BUILD_FORGE", "BUILD_DERRICK",
-               "TRAIN_KNIGHT", "TRAIN_ARCHER", "RESEARCH", "UPGRADE_TIER", "ATTACK", "RETREAT")
+    ACTIONS = ("NOOP", "TRAIN_CREW", "BUILD_BARRACKS", "BUILD_FORGE", "BUILD_DERRICK",
+               "TRAIN_RAMMER", "TRAIN_NAILER", "RESEARCH", "UPGRADE_TIER", "ATTACK", "RETREAT")
 
-    OBSERVATIONS = ("time", "wood", "oil", "magic_stones", "supply_used", "supply_cap", "supply_left",
-                    "tier", "tier_upgrading", "workers", "idle_workers", "oil_workers", "knights", "archers",
-                    "army_other", "supplies", "barracks", "forges", "derricks", "pending_buildings",
+    OBSERVATIONS = ("time", "wood", "oil", "ether", "free_workers",
+                    "tier", "tier_upgrading", "workers", "idle_workers", "oil_workers", "rammers", "nailers",
+                    "army_other", "barracks", "forges", "derricks", "pending_buildings",
                     "hq_queue", "barracks_queue", "attack_level", "hp_level", "researching", "attacking",
                     "lane_progress", "hq_health", "fortresses_left", "enemy_near_base", "enemy_army_seen",
-                    "enemy_heroes_seen", "enemy_buildings_seen", "team_level", "enemy_team_level",
-                    "enemy_tier", "allied_heroes")
+                    "enemy_pilots_seen", "enemy_buildings_seen", "team_level", "enemy_team_level",
+                    "enemy_tier", "allied_pilots")
 
-    MAX_WORKERS = 30
+    MAX_CREWS = 30
     MAX_BARRACKS = 4
-    OIL_WORKERS = 3
+    OIL_CREWS = 3
+    ETHER_MIN_CREWS = 12  # With fewer workers nobody is sent for ether.
     BASE_RADIUS = 28  # Enemies closer than this to our HQ make the autopilot defend.
     ARMY_ORDER_SECONDS = 20  # ATTACK and RETREAT wait this long after either, so the army gets somewhere.
 
@@ -111,19 +112,13 @@ class MacroBot(Bot):
     def do_noop(self):
         pass
 
-    def ok_train_worker(self):
+    def ok_train_crew(self):
         hq = self.townhall
-        return (hq is not None and hq.is_ready and len(hq.queue) < 2 and len(self.workers) < self.MAX_WORKERS
-                and self.can_train(U.WORKER))
+        return (hq is not None and hq.is_ready and len(hq.queue) < 2 and len(self.workers) < self.MAX_CREWS
+                and self.can_train(U.CREW))
 
-    def do_train_worker(self):
-        self.train(self.townhall, U.WORKER)
-
-    def ok_build_supply(self):
-        return self.can_build(B.SUPPLY) and self.already_pending(B.SUPPLY) == 0
-
-    def do_build_supply(self):
-        self.build_near(B.SUPPLY)
+    def do_train_crew(self):
+        self.train(self.townhall, U.CREW)
 
     def ok_build_barracks(self):
         return (self.can_build(B.BARRACKS) and self.already_pending(B.BARRACKS) == 0
@@ -146,17 +141,17 @@ class MacroBot(Bot):
     def do_build_derrick(self):
         self.build_near(B.OIL_DERRICK)
 
-    def ok_train_knight(self):
-        return self._barracks_with_room() and self.can_train(U.KNIGHT)
+    def ok_train_rammer(self):
+        return self._barracks_with_room() and self.can_train(U.RAMMER)
 
-    def do_train_knight(self):
-        self.train_from(B.BARRACKS, U.KNIGHT, max_queue=2)
+    def do_train_rammer(self):
+        self.train_from(B.BARRACKS, U.RAMMER, max_queue=2)
 
-    def ok_train_archer(self):
-        return self._barracks_with_room() and self.can_train(U.ARCHER)
+    def ok_train_nailer(self):
+        return self._barracks_with_room() and self.can_train(U.NAILER)
 
-    def do_train_archer(self):
-        self.train_from(B.BARRACKS, U.ARCHER, max_queue=2)
+    def do_train_nailer(self):
+        self.train_from(B.BARRACKS, U.NAILER, max_queue=2)
 
     def _barracks_with_room(self) -> bool:
         return any(len(b.queue) < 2 for b in self.structures.of_type(B.BARRACKS).ready)
@@ -199,7 +194,7 @@ class MacroBot(Bot):
 
     def do_attack(self):
         self.attacking, self.waypoint, self.army_order_tick = True, 0, self.tick
-        self.lane = self.hero_lane()
+        self.lane = self.pilot_lane()
 
     def ok_retreat(self):
         return self.attacking and self._army_order_ready()
@@ -210,19 +205,18 @@ class MacroBot(Bot):
 
     # ── autopilot: the chores every decision ───────────────────────────────
     def autopilot(self):
-        derrick = self.structures.of_type(B.OIL_DERRICK).ready.closest_to(self.start_location)
-        if derrick is not None and len(self.gatherers(derrick)) < self.OIL_WORKERS:
-            spare = self.idle_workers or self.workers.filter(lambda w: w.activity == "GATHER" and w.carrying == 0)
-            if spare:
-                self.gather(derrick, spare.closest_to(derrick))
+        for derrick in self.structures.of_type(B.OIL_DERRICK).ready:
+            if self.pump_staff(derrick)[0] != self.OIL_CREWS:
+                self.pump_crews(derrick, self.OIL_CREWS)  # The work board keeps that many workers there.
         self.distribute_workers()
         self.deliver_item_crates()
+        if len(self.workers) >= self.ETHER_MIN_CREWS:
+            self.gather_ether()
         for barracks in self.structures.of_type(B.BARRACKS).ready:
             if barracks.rally is None:
                 self.rally(barracks, *self.gather_point)
-        if self.state.minion_add_cost and self.magic_stones >= self.state.minion_add_cost[1] \
-                and self.state.minion_options and self.map.lanes:
-            self.minion_add(0, min(self.state.minion_options))
+        if self.can_add_gear(0) and self.state.gear_options:
+            self.gear_add(0, min(self.state.gear_options))
         self.move_army()
 
     def move_army(self):
@@ -232,7 +226,7 @@ class MacroBot(Bot):
             self.attacking = False
             return
         intruders = self.enemy_units.filter(
-            lambda e: not e.is_worker and e.distance_to(self.start_location) < self.BASE_RADIUS)
+            lambda e: not e.is_crew and e.distance_to(self.start_location) < self.BASE_RADIUS)
         if intruders:
             target = intruders.closest_to(self.start_location)
             busy = army.filter(lambda u: u.activity == "ATTACK" and u.distance_to(target) < 15)
@@ -252,12 +246,12 @@ class MacroBot(Bot):
         if idle:
             self.attack_move(idle, *target)
 
-    def hero_lane(self) -> list:
-        """Waypoints of the lane our AI heroes are closest to, so the army fights beside them."""
-        heroes = self.allied_units.filter(lambda u: u.is_hero)
-        if not heroes or not self.map.lanes:
+    def pilot_lane(self) -> list:
+        """Waypoints of the lane our pilots are closest to, so the army fights beside them."""
+        pilots = self.pilots
+        if not pilots or not self.map.lanes:
             return self.lane
-        cx, cz = heroes.center
+        cx, cz = pilots.center
         lane = min(self.map.lanes, key=lambda l: min((p[0] - cx) ** 2 + (p[1] - cz) ** 2 for p in l.points))
         return lane.path(self.team)
 
@@ -273,29 +267,25 @@ class MacroBot(Bot):
         terms = s.team_tier.get(me, {})
         hq = self.townhall
         barracks = structures.of_type(B.BARRACKS).ready
-        derrick_ids = {b.id for b in structures.of_type(B.OIL_DERRICK)}
         enemies = self.enemy_units
         values = {
             "time": self.time / 1800,
             "wood": self.wood / 1000,
             "oil": self.oil / 500,
-            "magic_stones": self.magic_stones / 100,
-            "supply_used": self.supply_used / 100,
-            "supply_cap": self.supply_cap / 100,
-            "supply_left": max(0, self.supply_left) / 20,
+            "ether": self.ether / 100,
+            "free_workers": max(0, self.free_workers) / self.MAX_CREWS,
             "tier": self.tier - 1,
             "tier_upgrading": 1.0 if terms.get("target") else 0.0,
-            "workers": len(self.workers) / self.MAX_WORKERS,
+            "workers": len(self.workers) / self.MAX_CREWS,
             "idle_workers": len(self.idle_workers) / 10,
-            "oil_workers": sum(1 for w in self.workers if self._gather_target.get(w.id) in derrick_ids) / 10,
-            "knights": len(army.of_type(U.KNIGHT)) / 30,
-            "archers": len(army.of_type(U.ARCHER)) / 30,
-            "army_other": len(army.filter(lambda u: u.type not in (U.KNIGHT, U.ARCHER))) / 30,
-            "supplies": mine(B.SUPPLY) / 10,
+            "oil_workers": sum(self.pump_staff(b)[1] for b in structures.of_type(B.OIL_DERRICK)) / 10,
+            "rammers": len(army.of_type(U.RAMMER)) / 30,
+            "nailers": len(army.of_type(U.NAILER)) / 30,
+            "army_other": len(army.filter(lambda u: u.type not in (U.RAMMER, U.NAILER))) / 30,
             "barracks": mine(B.BARRACKS) / self.MAX_BARRACKS,
             "forges": mine(B.FORGE),
             "derricks": mine(B.OIL_DERRICK) / 3,
-            "pending_buildings": (len(structures.not_ready) + len(self._build_orders)) / 5,
+            "pending_buildings": (len(structures.not_ready) + sum(1 for j in self.jobs if j.kind == 1 and j.building == 0)) / 5,
             "hq_queue": len(hq.queue) / 5 if hq else 0.0,
             "barracks_queue": sum(len(b.queue) for b in barracks) / (2 * max(1, len(barracks))),
             "attack_level": upgrades.get("attack", 0) / max_level,
@@ -308,12 +298,12 @@ class MacroBot(Bot):
             "enemy_near_base": len(enemies.filter(
                 lambda e: e.distance_to(self.start_location) < self.BASE_RADIUS)) / 20,
             "enemy_army_seen": len(enemies.filter(lambda e: e.is_army)) / 30,
-            "enemy_heroes_seen": len(enemies.filter(lambda e: e.is_hero)) / 4,
+            "enemy_pilots_seen": len(enemies.filter(lambda e: e.is_pilot)) / 2,
             "enemy_buildings_seen": len(self.enemy_structures) / 10,
             "team_level": s.team_level.get(me, 0) / 20,
             "enemy_team_level": s.team_level.get(enemy, 0) / 20,
             "enemy_tier": s.tier(enemy) - 1,
-            "allied_heroes": len(self.allied_units.filter(lambda u: u.is_hero)) / 3,
+            "allied_pilots": len(self.pilots) / 2,
         }
         return [float(values[name]) for name in self.OBSERVATIONS]
 
@@ -372,14 +362,14 @@ class BurnQuarterEnv:
     """reset() starts a practice match and returns the first decision; step(action) plays one decision.
 
     bot_class: a MacroBot subclass (its ACTIONS, OBSERVATIONS, observe, reward, autopilot).
-    team: 1, 2 or "alternate". opponent / heroes: "rule" or "policy", as in run_game.
+    team: 1, 2 or "alternate". opponent / pilots: "rule" or "policy", as in run_game.
     time_limit: game minutes; a match that reaches it ends with truncated=True.
     shaping: weight of MacroBot.reward(); 0 leaves only +1 win / -1 loss.
     replay_dir: saves episodeNNN.json per match for tools/replay-viewer.html.
     timeout: real seconds to wait for the server before giving up.
     """
 
-    def __init__(self, bot_class=MacroBot, *, team=1, opponent: str = "rule", heroes: str = "rule",
+    def __init__(self, bot_class=MacroBot, *, team=1, opponent: str = "rule", pilots: str = "rule",
                  time_limit: float = 20, shaping: float = 1.0, replay_dir: str | None = None,
                  server: str | None = None, map_path: str | None = None, server_log: str | None = None,
                  timeout: float = 120):
@@ -388,7 +378,7 @@ class BurnQuarterEnv:
         self.bot_class = bot_class
         self.action_names = list(bot_class.ACTIONS)
         self.observation_names = list(bot_class.OBSERVATIONS)
-        self.team, self.opponent, self.heroes = team, opponent, heroes
+        self.team, self.opponent, self.pilots = team, opponent, pilots
         self.time_limit, self.shaping, self.replay_dir = time_limit, shaping, replay_dir
         self.server, self.map_path, self.server_log, self.timeout = server, map_path, server_log, timeout
         self.episode = 0
@@ -479,7 +469,7 @@ class BurnQuarterEnv:
 
     def _play(self, bot, channel, team, replay):
         try:
-            result = run_game(bot, team=team, opponent=self.opponent, heroes=self.heroes,
+            result = run_game(bot, team=team, opponent=self.opponent, pilots=self.pilots,
                               time_limit=self.time_limit, server=self.server, map_path=self.map_path,
                               replay=replay, server_log=self.server_log)
         except _Aborted:

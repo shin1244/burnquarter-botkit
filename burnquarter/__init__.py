@@ -13,8 +13,8 @@ from .constants import BuildingType, Resource, UnitType, TICK_RATE
 from .env import BurnQuarterEnv, MacroBot
 from .gamemap import GameMap
 from .runner import Result, connect, run_game
-from .state import Building, GameState, ItemCrate, TrainJob, Unit, Units
+from .state import Building, EtherSource, GameState, ItemCrate, TrainJob, Unit, Units
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["Bot", "BuildingType", "Resource", "UnitType", "TICK_RATE", "BurnQuarterEnv", "MacroBot", "GameMap",
-           "Result", "connect", "run_game", "Building", "GameState", "ItemCrate", "TrainJob", "Unit", "Units"]
+           "Result", "connect", "run_game", "Building", "EtherSource", "GameState", "ItemCrate", "TrainJob", "Unit", "Units"]

@@ -45,8 +45,8 @@ def main(argv=None):
                         help=say("봇의 편. alternate는 판마다 바꿈", "the bot's team; alternate switches every match"))
     parser.add_argument("--opponent", default="rule", choices=["rule", "policy"],
                         help=say("상대 지휘관: 규칙 봇 또는 공식 학습 정책", "enemy commander: rule bot or the official learned policy"))
-    parser.add_argument("--heroes", default="rule", choices=["rule", "policy"],
-                        help=say("양 팀 AI 영웅: 규칙 봇 또는 공식 학습 정책", "both teams' AI heroes: rule bots or the official learned policy"))
+    parser.add_argument("--pilots", default="rule", choices=["rule", "policy"],
+                        help=say("양 팀 AI 파일럿: 규칙 봇 또는 공식 학습 정책", "both teams' AI pilots: rule bots or the official learned policy"))
     parser.add_argument("--minutes", type=float, default=30,
                         help=say("게임 시간 제한(분). 넘으면 무승부 TIME_LIMIT", "game-time limit in minutes; a draw (TIME_LIMIT) after it"))
     parser.add_argument("--realtime", action="store_true",
@@ -67,7 +67,7 @@ def main(argv=None):
     for game in range(1, args.games + 1):
         team = (1 if game % 2 else 2) if args.team == "alternate" else int(args.team)
         replay = os.path.join(args.replay_dir, f"game{game:03d}.json") if args.replay_dir else None
-        result = run_game(bot_class(), team=team, opponent=args.opponent, heroes=args.heroes,
+        result = run_game(bot_class(), team=team, opponent=args.opponent, pilots=args.pilots,
                           realtime=args.realtime, time_limit=args.minutes, server=args.server,
                           map_path=args.map, replay=replay, server_log=args.server_log, verbose=args.verbose)
         record[result.outcome] += 1

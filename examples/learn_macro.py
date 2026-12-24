@@ -105,7 +105,7 @@ def main():
     parser.add_argument("--episodes", type=int, default=30)
     parser.add_argument("--team", default="alternate", choices=["1", "2", "alternate"])
     parser.add_argument("--opponent", default="rule", choices=["rule", "policy"])
-    parser.add_argument("--heroes", default="rule", choices=["rule", "policy"])
+    parser.add_argument("--pilots", default="rule", choices=["rule", "policy"])
     parser.add_argument("--minutes", type=float, default=20, help=say("판마다 게임 시간 제한(분)", "game minutes per match"))
     parser.add_argument("--learning-rate", type=float, default=0.5)
     parser.add_argument("--gamma", type=float, default=0.99, help=say("할인율 (결정 1번 = 게임 1초)", "discount per decision (one game second)"))
@@ -124,7 +124,7 @@ def main():
         policy = LinearPolicy(len(bot_class.OBSERVATIONS), len(bot_class.ACTIONS))
     team = args.team if args.team == "alternate" else int(args.team)
     recent = []
-    with bq.BurnQuarterEnv(bot_class, team=team, opponent=args.opponent, heroes=args.heroes,
+    with bq.BurnQuarterEnv(bot_class, team=team, opponent=args.opponent, pilots=args.pilots,
                            time_limit=args.minutes, shaping=args.shaping, replay_dir=args.replay_dir) as env:
         for episode in range(1, args.episodes + 1):
             started = time.time()
